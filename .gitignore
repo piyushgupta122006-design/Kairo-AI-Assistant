@@ -1,0 +1,23 @@
+# Environment & Secrets (NEVER COMMIT)
+.env
+*.env
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+
+# Storage, Database & Local Files
+server/storage/screenshots/*
+server/storage/*.db
+!server/storage/.gitkeep
+
+# Virtual Environments & IDE
+.venv/
+venv/
+.vscode/
+
+# Frontend (Phase 4 Safe Guard)
+client/node_modules/
+client/dist/

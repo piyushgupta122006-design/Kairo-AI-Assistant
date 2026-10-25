@@ -1,0 +1,20 @@
+# Implementation Roadmap & Task Checklist
+
+## Phase 1: Backend Core & WebSocket Skeleton
+- [x] **Task 1.1:** Initialize `server/requirements.txt` (`fastapi`, `uvicorn[standard]`, `websockets`, `groq`, `python-dotenv`, `pydantic`, `pyttsx3`, `SpeechRecognition`, `PyAudio`, `pycaw`, `comtypes`, `mss`, `Pillow`, `pypdf`, `python-docx`, `apscheduler`) and `server/config.py`.
+- [x] **Task 1.2:** Build `server/main.py` with `/health` endpoint, CORS middleware, and `/ws` WebSocket connection manager supporting state broadcasts.
+- [x] **Task 1.3:** Build `server/core/tts.py` using a background `threading.Thread` + `queue.Queue` worker around `pyttsx3` with a `stop_speaking()` interrupt method.
+
+## Phase 2: Groq LLM Brain & OS Automation Tools
+- [ ] **Task 2.1:** Implement `server/tools/os_control.py` with safe functions: `set_volume(level)`, `mute_volume(state)`, `lock_screen()`, `take_screenshot()`, and `launch_app(app_name)`.
+- [ ] **Task 2.2:** Implement `server/core/llm.py` using `groq` SDK (`llama-3.3-70b-versatile`) with JSON tool schemas wired to `os_control.py`.
+- [ ] **Task 2.3:** Implement `server/core/stt.py` for microphone capture and Groq `whisper-large-v3-turbo` transcription, wired into the WebSocket `START_LISTENING` event.
+
+## Phase 3: Universal File Reader & Smart Reminders
+- [ ] **Task 3.1:** Build `server/tools/file_reader.py` and `POST /api/upload` endpoint in `main.py` to extract text from `.pdf`, `.docx`, and code/text files into active session memory.
+- [ ] **Task 3.2:** Build `server/core/memory_db.py` (SQLite) and `server/tools/reminders.py` (`APScheduler`) to store natural language reminders and emit `REMINDER_ALERT` over WebSocket when due.
+
+## Phase 4: React Vite Frontend HUD
+- [ ] **Task 4.1:** Scaffold `client/` with React + Vite + TypeScript + Tailwind CSS and build `src/hooks/useAssistantSocket.ts`.
+- [ ] **Task 4.2:** Build `VoiceOrb.tsx`, `ChatFeed.tsx`, `FileDropzone.tsx`, and `SystemHUD.tsx` adhering strictly to `docs/DESIGN.md`.
+- [ ] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently.
