@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 from config import settings
+from core.llm import LLMResult, groq_brain
+from core.stt import stt_recorder
 from core.tts import tts_worker
 
 logging.basicConfig(
@@ -108,6 +110,50 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
+async def handle_user_command(text: str) -> None:
+    """
+    Process incoming user voice or text command through Groq LLM tool dispatcher.
+    Synchronous Groq calls run inside asyncio.to_thread so FastAPI event loop never freezes.
+    """
+    clean_text = text.strip()
+    if not clean_text:
+        return
+
+    # Broadcast user's command
+    await manager.broadcast_transcript(role="user", text=clean_text)
+    await manager.set_state("THINKING")
+
+    try:
+        # Groq tool dispatch executed off the main async event loop
+        result: LLMResult = await asyncio.to_thread(groq_brain.process_message, clean_text)
+
+        # Broadcast telemetry for every executed tool
+        for event in result.tool_events:
+            await manager.broadcast_tool_execution(
+                tool=event["tool"],
+                status=event["status"],
+                detail=event["detail"],
+            )
+
+        # Broadcast assistant final transcript
+        await manager.broadcast_transcript(role="assistant", text=result.text)
+
+        # Trigger non-blocking speech playback
+        def on_start() -> None:
+            manager.set_state_threadsafe("SPEAKING")
+
+        def on_complete() -> None:
+            manager.set_state_threadsafe("IDLE")
+
+        tts_worker.speak(result.text, on_start=on_start, on_complete=on_complete)
+
+    except Exception as e:
+        logger.error(f"Error handling command '{clean_text}': {e}")
+        error_msg = f"System error processing command: {e}"
+        await manager.broadcast_transcript(role="assistant", text=error_msg)
+        await manager.set_state("IDLE")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Store running event loop for threadsafe callbacks
@@ -156,10 +202,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 continue
 
             if msg_type == "START_LISTENING":
-                await manager.set_state("LISTENING")
+                # Start non-blocking microphone recording
+                started = await asyncio.to_thread(stt_recorder.start_recording)
+                if started:
+                    await manager.set_state("LISTENING")
 
             elif msg_type == "STOP_LISTENING":
-                await manager.set_state("IDLE")
+                await manager.set_state("THINKING")
+                # Stop recording and transcribe audio via Groq Whisper in thread
+                transcribed_text = await asyncio.to_thread(stt_recorder.stop_and_transcribe)
+                if transcribed_text:
+                    await handle_user_command(transcribed_text)
+                else:
+                    await manager.set_state("IDLE")
 
             elif msg_type == "STOP_SPEAKING":
                 tts_worker.stop_speaking()
@@ -168,19 +223,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             elif msg_type == "TEXT_COMMAND":
                 text = payload.get("text", "").strip()
                 if text:
-                    await manager.broadcast_transcript(role="user", text=text)
-                    await manager.set_state("THINKING")
-                    # Skeleton response in Phase 1 (Groq tool dispatch wired in Phase 2)
-                    reply = f"Kairo core active. Echo: {text}"
-                    await manager.broadcast_transcript(role="assistant", text=reply)
-                    
-                    def on_start() -> None:
-                        manager.set_state_threadsafe("SPEAKING")
+                    await handle_user_command(text)
 
-                    def on_complete() -> None:
-                        manager.set_state_threadsafe("IDLE")
-
-                    tts_worker.speak(reply, on_start=on_start, on_complete=on_complete)
             else:
                 logger.info(f"Unhandled WebSocket message type: {msg_type}")
 

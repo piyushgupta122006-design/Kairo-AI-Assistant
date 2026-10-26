@@ -6,9 +6,9 @@
 - [x] **Task 1.3:** Build `server/core/tts.py` using a background `threading.Thread` + `queue.Queue` worker around `pyttsx3` with a `stop_speaking()` interrupt method.
 
 ## Phase 2: Groq LLM Brain & OS Automation Tools
-- [ ] **Task 2.1:** Implement `server/tools/os_control.py` with safe functions: `set_volume(level)`, `mute_volume(state)`, `lock_screen()`, `take_screenshot()`, and `launch_app(app_name)`.
-- [ ] **Task 2.2:** Implement `server/core/llm.py` using `groq` SDK (`llama-3.3-70b-versatile`) with JSON tool schemas wired to `os_control.py`.
-- [ ] **Task 2.3:** Implement `server/core/stt.py` for microphone capture and Groq `whisper-large-v3-turbo` transcription, wired into the WebSocket `START_LISTENING` event.
+- [x] **Task 2.1:** Implement `server/tools/os_control.py` with safe functions: `set_volume(level)`, `mute_volume(state)`, `lock_screen()`, `take_screenshot()`, and `launch_app(app_name)`.
+- [x] **Task 2.2:** Implement `server/core/llm.py` using `groq` SDK (`llama-3.3-70b-versatile`) with JSON tool schemas wired to `os_control.py`.
+- [x] **Task 2.3:** Implement `server/core/stt.py` for microphone capture and Groq `whisper-large-v3-turbo` transcription, wired into the WebSocket `START_LISTENING` event.
 
 ## Phase 3: Universal File Reader & Smart Reminders
 - [ ] **Task 3.1:** Build `server/tools/file_reader.py` and `POST /api/upload` endpoint in `main.py` to extract text from `.pdf`, `.docx`, and code/text files into active session memory.
