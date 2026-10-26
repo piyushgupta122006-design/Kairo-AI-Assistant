@@ -5,15 +5,17 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
 
 from config import settings
+from core import memory_db
 from core.llm import LLMResult, groq_brain
 from core.stt import stt_recorder
 from core.tts import tts_worker
+from tools import file_reader, reminders
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,6 +38,22 @@ class HealthResponse(BaseModel):
 class WSMessage(BaseModel):
     type: str
     payload: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ContextResponse(BaseModel):
+    active: bool
+    filename: Optional[str] = None
+    char_count: int = 0
+    truncated: bool = False
+
+
+# Active session document context for AI reasoning
+active_file_context: Dict[str, Any] = {
+    "filename": None,
+    "content": "",
+    "char_count": 0,
+    "truncated": False,
+}
 
 
 class ConnectionManager:
@@ -106,6 +124,14 @@ class ConnectionManager:
             }
         )
 
+    def broadcast_reminder_alert_threadsafe(self, reminder_id: int, title: str, alert_time: str) -> None:
+        """Threadsafe broadcast for APScheduler jobs."""
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast_reminder_alert(reminder_id, title, alert_time),
+                self._loop,
+            )
+
 
 manager = ConnectionManager()
 
@@ -114,6 +140,7 @@ async def handle_user_command(text: str) -> None:
     """
     Process incoming user voice or text command through Groq LLM tool dispatcher.
     Synchronous Groq calls run inside asyncio.to_thread so FastAPI event loop never freezes.
+    Injects active document context selectively when queried.
     """
     clean_text = text.strip()
     if not clean_text:
@@ -125,7 +152,11 @@ async def handle_user_command(text: str) -> None:
 
     try:
         # Groq tool dispatch executed off the main async event loop
-        result: LLMResult = await asyncio.to_thread(groq_brain.process_message, clean_text)
+        result: LLMResult = await asyncio.to_thread(
+            groq_brain.process_message,
+            clean_text,
+            file_context=active_file_context,
+        )
 
         # Broadcast telemetry for every executed tool
         for event in result.tool_events:
@@ -159,9 +190,19 @@ async def lifespan(app: FastAPI):
     # Store running event loop for threadsafe callbacks
     loop = asyncio.get_running_loop()
     manager.set_loop(loop)
+    
+    # 1. Initialize SQLite Database with WAL mode
+    memory_db.init_db()
+
+    # 2. Start APScheduler background scheduler for reminders with WebSocket alert callback
+    reminders.start_reminder_scheduler(
+        broadcast_callback=manager.broadcast_reminder_alert_threadsafe
+    )
+
     logger.info("Kairo FastAPI Server initialized and ready.")
     yield
     logger.info("Shutting down Kairo server...")
+    reminders.shutdown_reminder_scheduler()
     tts_worker.shutdown()
 
 
@@ -186,6 +227,87 @@ app.add_middleware(
 async def health_check() -> HealthResponse:
     return HealthResponse(state=manager.current_state)
 
+
+# --- Universal File Reader REST Endpoints (Task 3.1) ---
+
+@app.post("/api/upload")
+async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """
+    Accept multipart drag-and-drop file upload (.pdf, .docx, code, text),
+    extract text into active session context with an 8,000 char truncation safeguard.
+    """
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Uploaded file has no filename")
+
+    try:
+        content_bytes = await file.read()
+        parsed = await asyncio.to_thread(
+            file_reader.read_bytes_content,
+            file.filename,
+            content_bytes,
+        )
+
+        if parsed.get("status") == "error":
+            raise HTTPException(status_code=400, detail=parsed.get("message"))
+
+        # Update active session context
+        active_file_context["filename"] = file.filename
+        active_file_context["content"] = parsed["content"]
+        active_file_context["char_count"] = parsed["char_count"]
+        active_file_context["truncated"] = parsed["truncated"]
+
+        logger.info(f"Loaded file '{file.filename}' into active context ({parsed['char_count']} chars).")
+
+        # Notify UI via WebSocket transcript
+        status_msg = (
+            f"Loaded document '{file.filename}' ({parsed['char_count']} chars)"
+            + (" [truncated to 8k context]" if parsed["truncated"] else "")
+            + ". You can now ask questions about this file."
+        )
+        await manager.broadcast_transcript(role="assistant", text=status_msg)
+
+        return {
+            "status": "success",
+            "filename": file.filename,
+            "char_count": parsed["char_count"],
+            "raw_char_count": parsed.get("raw_char_count", parsed["char_count"]),
+            "truncated": parsed["truncated"],
+            "message": status_msg,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Upload failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Internal upload error: {e}")
+
+
+@app.get("/api/context", response_model=ContextResponse)
+async def get_active_context() -> ContextResponse:
+    """Retrieve metadata of the currently active document context."""
+    return ContextResponse(
+        active=bool(active_file_context["filename"]),
+        filename=active_file_context["filename"],
+        char_count=active_file_context["char_count"],
+        truncated=active_file_context["truncated"],
+    )
+
+
+@app.delete("/api/context")
+async def clear_active_context() -> Dict[str, Any]:
+    """Clear currently loaded document from session context."""
+    cleared_name = active_file_context["filename"]
+    active_file_context["filename"] = None
+    active_file_context["content"] = ""
+    active_file_context["char_count"] = 0
+    active_file_context["truncated"] = False
+    logger.info("Cleared active document context.")
+    return {
+        "status": "success",
+        "message": f"Cleared context for '{cleared_name}'" if cleared_name else "Context was already empty",
+    }
+
+
+# --- WebSocket Endpoint ---
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:

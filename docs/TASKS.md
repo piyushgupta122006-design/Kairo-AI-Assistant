@@ -11,10 +11,10 @@
 - [x] **Task 2.3:** Implement `server/core/stt.py` for microphone capture and Groq `whisper-large-v3-turbo` transcription, wired into the WebSocket `START_LISTENING` event.
 
 ## Phase 3: Universal File Reader & Smart Reminders
-- [ ] **Task 3.1:** Build `server/tools/file_reader.py` and `POST /api/upload` endpoint in `main.py` to extract text from `.pdf`, `.docx`, and code/text files into active session memory.
-- [ ] **Task 3.2:** Build `server/core/memory_db.py` (SQLite) and `server/tools/reminders.py` (`APScheduler`) to store natural language reminders and emit `REMINDER_ALERT` over WebSocket when due.
+- [x] **Task 3.1:** Build `server/tools/file_reader.py` and `POST /api/upload` endpoint in `main.py` to extract text from `.pdf`, `.docx`, and code/text files into active session memory.
+- [x] **Task 3.2:** Build `server/core/memory_db.py` (SQLite) and `server/tools/reminders.py` (`APScheduler`) to store natural language reminders and emit `REMINDER_ALERT` over WebSocket when due.
 
 ## Phase 4: React Vite Frontend HUD
 - [ ] **Task 4.1:** Scaffold `client/` with React + Vite + TypeScript + Tailwind CSS and build `src/hooks/useAssistantSocket.ts`.
 - [ ] **Task 4.2:** Build `VoiceOrb.tsx`, `ChatFeed.tsx`, `FileDropzone.tsx`, and `SystemHUD.tsx` adhering strictly to `docs/DESIGN.md`.
-- [ ] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently.
+- [ ] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently. 

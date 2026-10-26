@@ -9,8 +9,13 @@ __pycache__/
 *.pyd
 
 # Storage, Database & Local Files
+*.db
+*.db-wal
+*.db-shm
 server/storage/screenshots/*
 server/storage/*.db
+server/storage/*.db-wal
+server/storage/*.db-shm
 !server/storage/.gitkeep
 
 # Virtual Environments & IDE

@@ -1,11 +1,13 @@
 import json
 import logging
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from groq import Groq
 from pydantic import BaseModel, Field
 
 from config import settings
-from tools import os_control
+from core import memory_db
+from tools import os_control, reminders
 
 logger = logging.getLogger("kairo.llm")
 
@@ -97,6 +99,51 @@ KAIRO_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_reminder",
+            "description": "Create and schedule a desktop reminder that fires a notification and spoken alert when due.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "What the user wants to be reminded of (e.g. 'Take a water break', 'Meeting with team').",
+                    },
+                    "delay_seconds": {
+                        "type": "integer",
+                        "description": "Relative delay in seconds from now (e.g. 60 for 1 min, 300 for 5 min, 3600 for 1 hour).",
+                    },
+                    "due_time": {
+                        "type": "string",
+                        "description": "Absolute target time (e.g. '15:30', '10:00 PM', or ISO timestamp).",
+                    },
+                },
+                "required": ["title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_reminders",
+            "description": "List scheduled reminders (pending or completed).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of reminders to return.",
+                    },
+                    "include_completed": {
+                        "type": "boolean",
+                        "description": "Whether to include completed or expired reminders.",
+                    },
+                },
+            },
+        },
+    },
 ]
 
 TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
@@ -105,14 +152,80 @@ TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "lock_screen": os_control.lock_screen,
     "take_screenshot": os_control.take_screenshot,
     "launch_app": os_control.launch_app,
+    "create_reminder": reminders.create_reminder_tool,
+    "list_reminders": reminders.list_reminders_tool,
 }
 
 SYSTEM_PROMPT = """You are Kairo, a local-first desktop AI assistant and OS automation command engine for Windows.
 You are concise, direct, and tactical.
-When the user requests an operating system action (volume change, mute, screenshot, app launch, screen lock), always call the relevant tool.
+When the user requests an operating system action (volume change, mute, screenshot, app launch, screen lock), call the relevant tool.
+When the user requests a reminder or asks to be reminded, call create_reminder with title and delay_seconds or due_time.
+When the user asks to see their reminders, call list_reminders.
 After tools execute, confirm the action in one brief, natural sentence.
 If no tool is required, answer the user helpfully and concisely.
 Never invent tool parameters that are not specified in the schema."""
+
+import re
+
+DOC_INQUIRY_TERMS = {
+    "file", "document", "pdf", "docx", "doc", "text", "report", "script",
+    "context", "uploaded", "paper", "data", "sheet", "paragraph", "table",
+    "summarize", "summary", "analyze", "analysis", "extract",
+}
+
+QUESTION_AND_HINGLISH_TRIGGERS = {
+    "what", "who", "how", "why", "where", "when", "which",
+    "kya", "kaun", "kaise", "kyun", "kahan", "batao", "samjhao", "padho", "dekho", "isme", "isko", "iske",
+}
+
+APP_LAUNCH_OR_SYSTEM_PATTERNS = [
+    r"\b(open|launch|start|run)\s+(vs\s*code|code|chrome|notepad|calc|calculator|terminal|cmd|explorer)\b",
+    r"\b(mute|unmute|volume|lock\s*(screen|pc|workstation)|screenshot)\b",
+]
+
+
+def _should_inject_document_context(prompt: str, file_context: Optional[Dict[str, Any]]) -> bool:
+    """
+    Selectively decide whether to inject active document content.
+    - Prevents false-positive matches for OS commands like 'open vs code' or 'launch code'.
+    - Injects context when document inquiry keywords, filenames, or natural question/Hinglish triggers appear.
+    """
+    if not file_context or not file_context.get("content"):
+        return False
+
+    prompt_lower = prompt.lower().strip()
+
+    # If it is a generic OS action and doesn't ask to read/explain/summarize, do NOT inject
+    is_pure_os_action = any(re.search(pat, prompt_lower) for pat in APP_LAUNCH_OR_SYSTEM_PATTERNS)
+    has_read_intent = any(
+        re.search(r"\b" + kw + r"\b", prompt_lower)
+        for kw in ["summarize", "summary", "analyze", "explain", "batao", "samjhao", "padho", "extract"]
+    )
+
+    if is_pure_os_action and not has_read_intent:
+        return False
+
+    # Check for document keywords using word boundaries
+    for term in DOC_INQUIRY_TERMS:
+        if re.search(r"\b" + re.escape(term) + r"\b", prompt_lower):
+            return True
+
+    # Check if the filename or stem appears as a distinct word
+    filename = file_context.get("filename", "")
+    if filename:
+        name_lower = filename.lower()
+        stem = Path(filename).stem.lower()
+        if re.search(r"\b" + re.escape(name_lower) + r"\b", prompt_lower) or (
+            len(stem) > 2 and re.search(r"\b" + re.escape(stem) + r"\b", prompt_lower)
+        ):
+            return True
+
+    # Check question or Hinglish triggers when an active document is loaded
+    for q_word in QUESTION_AND_HINGLISH_TRIGGERS:
+        if re.search(r"\b" + re.escape(q_word) + r"\b", prompt_lower):
+            return True
+
+    return False
 
 
 class GroqBrain:
@@ -126,15 +239,34 @@ class GroqBrain:
         self,
         prompt: str,
         history: Optional[List[Dict[str, str]]] = None,
+        file_context: Optional[Dict[str, Any]] = None,
     ) -> LLMResult:
         """
         Synchronously process a user prompt through Groq LLM with tool calling.
+        Maintains bounded chat history and selective document context injection.
         Note: Call this inside asyncio.to_thread when invoked from FastAPI.
         """
         messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
-        if history:
-            messages.extend(history)
+        # Selective Document Context Injection (Prevent Token Blowout)
+        if _should_inject_document_context(prompt, file_context):
+            filename = file_context.get("filename", "active_document")
+            char_count = file_context.get("char_count", 0)
+            doc_content = file_context.get("content", "")
+            logger.info(f"Injecting document context for '{filename}' ({char_count} chars).")
+            messages.append({
+                "role": "system",
+                "content": f"[ACTIVE LOADED DOCUMENT: {filename} ({char_count} chars)]\n{doc_content}\n[END ACTIVE DOCUMENT]\nUse the above document content to answer questions or summarize accurately.",
+            })
+
+        # Bounded Multi-Turn History Windowing (Last 6-8 messages maximum)
+        if history is None:
+            history = memory_db.get_recent_chat(limit=6)
+        else:
+            history = history[-6:]
+
+        for turn in history:
+            messages.append({"role": turn["role"], "content": turn["content"]})
 
         messages.append({"role": "user", "content": prompt})
 
@@ -160,7 +292,6 @@ class GroqBrain:
 
         # Check for tool calls
         if response_message.tool_calls:
-            # Append model's tool call request message
             messages.append(response_message)
 
             for tool_call in response_message.tool_calls:
@@ -195,7 +326,6 @@ class GroqBrain:
                     "detail": detail,
                 })
 
-                # Append tool execution result back to conversation
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call.id,
@@ -203,7 +333,7 @@ class GroqBrain:
                     "content": json.dumps(tool_output),
                 })
 
-            # Get final conversational response summarizing the actions
+            # Get final conversational response
             try:
                 second_response = self.client.chat.completions.create(
                     model=self.model,
@@ -218,7 +348,16 @@ class GroqBrain:
         else:
             final_text = response_message.content or "Acknowledged."
 
-        return LLMResult(text=final_text.strip(), tool_events=tool_events)
+        clean_final = final_text.strip()
+
+        # Persist conversation turn into SQLite chat_history
+        try:
+            memory_db.add_chat_message("user", prompt)
+            memory_db.add_chat_message("assistant", clean_final)
+        except Exception as db_err:
+            logger.warning(f"Failed saving chat history turn: {db_err}")
+
+        return LLMResult(text=clean_final, tool_events=tool_events)
 
 
 groq_brain = GroqBrain()
