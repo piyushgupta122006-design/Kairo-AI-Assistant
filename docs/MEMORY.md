@@ -1,8 +1,8 @@
 # Project Memory & Agent State Ledger
 
 ## Current Status
-- **Active Phase:** Phase 4 (Ready to Start)
-- **Last Completed Task:** Task 3.2 (Phase 3 Completed)
+- **Active Phase:** Phase 4 (Task 4.1 Completed, Ready for Task 4.2)
+- **Last Completed Task:** Task 4.1 (React + Vite + TypeScript + Tailwind CSS Scaffolded & useAssistantSocket implemented)
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -25,6 +25,11 @@
   - `server/tools/reminders.py`: Event-driven `APScheduler` native date triggers (`trigger='date'`), timezone-aware parsing with 2-default date comparison for robust +1 day rollover, and startup SQLite synchronization. Wired `create_reminder` and `list_reminders` into `server/core/llm.py`.
   - Database Hygiene & Dependencies: `test_phase3.py` includes teardown wiping all test rows (verified 0 residual rows in `kairo.db`). Replaced `PyAudio` with `sounddevice>=0.4.6` in `requirements.txt`, and updated `.gitignore` to ignore `*.db-wal` and `*.db-shm`.
   - Verification: `server/test_phase3.py` passed all unit and E2E verification checks.
+- **2026-10-26:** Phase 4 (Task 4.1) executed and verified:
+  - Scaffolding & Config: Pinned `tailwindcss@^3.4.17` with PostCSS and Autoprefixer. Configured `client/vite.config.ts` on port 5173 with proxy rules (`/api` and `/ws` to `127.0.0.1:8000`). Configured `tsconfig.json` with strict mode and `@/*` path mapping.
+  - Tactical HUD Design System: Defined color palette (`obsidian`, `surface-glass`, `accent-idle #3B82F6`, `accent-listening #EF4444`, `accent-thinking #F59E0B`, `accent-speaking #10B981`, `hud-primary`, `hud-muted`), fonts (`Inter`, `JetBrains Mono`), and glassmorphism styling in `tailwind.config.js` and `src/index.css`.
+  - Type Contracts & WebSocket Hook: Implemented `src/types/assistant.ts` with strict WebSocket contracts and `src/hooks/useAssistantSocket.ts` with exponential backoff reconnection (`Math.min(1000 * 1.5^retry, 15000)`), IPv4 address resolution (`ws://127.0.0.1:8000/ws` / Vite proxy fallback to prevent Windows IPv6 connection refusals), and clean state management.
+  - Verification: `npm run build` compiled 0 errors, bundling `dist/` cleanly; Vite dev server tested and confirmed returning HTTP 200 on port 5173.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
