@@ -168,7 +168,7 @@ def lock_screen(dry_run: bool = False) -> Dict[str, Any]:
         if result == 0:
             return {"status": "error", "message": "LockWorkStation call returned failure"}
         logger.info("Workstation locked successfully.")
-        return {"status": "success", "message": "Workstation locked successfully"}
+        return {"status": "success", "message": "Screen locked successfully."}
     except Exception as e:
         logger.error(f"Error locking workstation: {e}")
         return {"status": "error", "message": f"Failed to lock workstation: {e}"}
@@ -191,7 +191,7 @@ def take_screenshot() -> Dict[str, Any]:
             "status": "success",
             "filename": filename,
             "path": str(filepath),
-            "message": f"Screenshot captured successfully: {filename}",
+            "message": f"Screenshot captured and saved to '{filepath}'",
         }
     except Exception as mss_err:
         logger.warning(f"MSS screenshot failed, attempting ImageGrab: {mss_err}")
@@ -205,7 +205,7 @@ def take_screenshot() -> Dict[str, Any]:
             "status": "success",
             "filename": filename,
             "path": str(filepath),
-            "message": f"Screenshot captured successfully: {filename}",
+            "message": f"Screenshot captured and saved to '{filepath}'",
         }
     except Exception as img_err:
         logger.warning(f"ImageGrab failed: {img_err}")

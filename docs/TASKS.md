@@ -17,4 +17,4 @@
 ## Phase 4: React Vite Frontend HUD
 - [x] **Task 4.1:** Scaffold `client/` with React + Vite + TypeScript + Tailwind CSS and build `src/hooks/useAssistantSocket.ts`.
 - [x] **Task 4.2:** Build `VoiceOrb.tsx`, `ChatFeed.tsx`, `FileDropzone.tsx`, and `SystemHUD.tsx` adhering strictly to `docs/DESIGN.md`.
-- [ ] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently. 
+- [x] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently. 

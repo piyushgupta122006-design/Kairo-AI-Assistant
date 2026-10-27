@@ -6,14 +6,34 @@ from typing import Callable, Optional
 logger = logging.getLogger("kairo.tts")
 
 
+class _CallableBool:
+    """Helper enabling is_speaking to work both as a boolean attribute and as a callable."""
+
+    def __init__(self, value: bool) -> None:
+        self._val = bool(value)
+
+    def __call__(self) -> bool:
+        return self._val
+
+    def __bool__(self) -> bool:
+        return self._val
+
+    def __eq__(self, other: object) -> bool:
+        return self._val == bool(other)
+
+    def __repr__(self) -> str:
+        return repr(self._val)
+
+
 class TTSWorker:
     """
     Isolated background TTS worker around pyttsx3.
-    Runs speech synthesis in a dedicated OS thread with a queue to prevent
-    blocking the FastAPI asyncio event loop. Supports instant speech interruption.
+    Runs speech synthesis in a dedicated OS thread with COM initialization to prevent
+    blocking the FastAPI asyncio event loop. Supports instant speech interruption and
+    automatic _inLoop state recovery.
     """
 
-    def __init__(self, rate: int = 185, volume: float = 1.0) -> None:
+    def __init__(self, rate: int = 180, volume: float = 1.0) -> None:
         self.rate = rate
         self.volume = volume
         self._queue: queue.Queue = queue.Queue()
@@ -21,7 +41,7 @@ class TTSWorker:
         self._engine = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
-        
+
         self._thread = threading.Thread(
             target=self._worker_loop,
             name="Kairo-TTS-Thread",
@@ -29,23 +49,27 @@ class TTSWorker:
         )
         self._thread.start()
 
+    def _init_engine(self) -> None:
+        """Initialize pyttsx3 SAPI5 engine inside the worker thread context."""
+        try:
+            import pyttsx3
+            self._engine = pyttsx3.init("sapi5")
+            self._engine.setProperty("rate", self.rate)
+            self._engine.setProperty("volume", self.volume)
+            logger.info("TTS SAPI5 Engine initialized successfully.")
+        except Exception as e:
+            logger.error(f"Failed to initialize pyttsx3 SAPI5 engine: {e}")
+            self._engine = None
+
     def _worker_loop(self) -> None:
-        # Initialize COM on the background thread for Windows SAPI5
+        # Initialize COM on the dedicated background thread for Windows SAPI5
         try:
             import comtypes  # type: ignore
             comtypes.CoInitialize()
         except Exception as e:
             logger.warning(f"COM initialization note: {e}")
 
-        try:
-            import pyttsx3
-            self._engine = pyttsx3.init()
-            self._engine.setProperty("rate", self.rate)
-            self._engine.setProperty("volume", self.volume)
-            logger.info("TTS Engine initialized successfully.")
-        except Exception as e:
-            logger.error(f"Failed to initialize pyttsx3 engine: {e}")
-            self._engine = None
+        self._init_engine()
 
         while not self._stop_event.is_set():
             try:
@@ -57,30 +81,47 @@ class TTSWorker:
                 break
 
             cmd, payload, on_start, on_complete = item
-            if cmd == "speak" and self._engine:
-                with self._lock:
-                    self._is_speaking = True
+            if cmd == "speak":
+                if not self._engine:
+                    self._init_engine()
 
-                if on_start:
-                    try:
-                        on_start()
-                    except Exception as cb_err:
-                        logger.error(f"Error in on_start callback: {cb_err}")
-
-                try:
-                    self._engine.say(payload)
-                    self._engine.runAndWait()
-                except Exception as speak_err:
-                    logger.error(f"pyttsx3 execution error: {speak_err}")
-                finally:
+                if self._engine:
                     with self._lock:
-                        self._is_speaking = False
+                        self._is_speaking = True
 
-                    if on_complete:
+                    if on_start:
                         try:
-                            on_complete()
+                            on_start()
                         except Exception as cb_err:
-                            logger.error(f"Error in on_complete callback: {cb_err}")
+                            logger.error(f"Error in on_start callback: {cb_err}")
+
+                    try:
+                        # Reset any lingering inLoop state from prior interrupted speech
+                        if getattr(self._engine, "_inLoop", False):
+                            self._engine._inLoop = False
+
+                        self._engine.say(payload)
+                        self._engine.runAndWait()
+                    except Exception as speak_err:
+                        logger.error(f"pyttsx3 execution error: {speak_err}")
+                        if getattr(self._engine, "_inLoop", False):
+                            self._engine._inLoop = False
+                        if hasattr(self._engine, "proxy") and hasattr(self._engine.proxy, "setBusy"):
+                            try:
+                                self._engine.proxy.setBusy(False)
+                            except Exception:
+                                pass
+                    finally:
+                        if getattr(self._engine, "_inLoop", False):
+                            self._engine._inLoop = False
+                        with self._lock:
+                            self._is_speaking = False
+
+                        if on_complete:
+                            try:
+                                on_complete()
+                            except Exception as cb_err:
+                                logger.error(f"Error in on_complete callback: {cb_err}")
 
             self._queue.task_done()
 
@@ -105,7 +146,7 @@ class TTSWorker:
 
     def stop_speaking(self) -> None:
         """Interrupt any ongoing utterance immediately and flush pending queue."""
-        # Drain the speech queue
+        # Explicitly drain all pending items from the speech queue
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
@@ -118,14 +159,16 @@ class TTSWorker:
                 try:
                     self._engine.stop()
                 except Exception as e:
-                    logger.warning(f"Error stopping TTS engine: {e}")
+                    logger.warning(f"Error stopping TTS engine (guarded): {e}")
+                if getattr(self._engine, "_inLoop", False):
+                    self._engine._inLoop = False
             self._is_speaking = False
 
     @property
-    def is_speaking(self) -> bool:
-        """Check whether the worker is currently voicing an utterance."""
+    def is_speaking(self) -> _CallableBool:
+        """Check whether the worker is currently voicing an utterance (supports callable and bool)."""
         with self._lock:
-            return self._is_speaking
+            return _CallableBool(self._is_speaking)
 
     def shutdown(self) -> None:
         """Gracefully terminate the background TTS thread."""
