@@ -1,8 +1,8 @@
 # Project Memory & Agent State Ledger
 
 ## Current Status
-- **Active Phase:** Phase 4 (Task 4.1 Completed, Ready for Task 4.2)
-- **Last Completed Task:** Task 4.1 (React + Vite + TypeScript + Tailwind CSS Scaffolded & useAssistantSocket implemented)
+- **Active Phase:** Phase 4 (Task 4.2 Completed, Ready for Task 4.3)
+- **Last Completed Task:** Task 4.2 (Modular HUD Components: VoiceOrb, ChatFeed, FileDropzone, SystemHUD integrated into App.tsx)
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -30,9 +30,15 @@
   - Tactical HUD Design System: Defined color palette (`obsidian`, `surface-glass`, `accent-idle #3B82F6`, `accent-listening #EF4444`, `accent-thinking #F59E0B`, `accent-speaking #10B981`, `hud-primary`, `hud-muted`), fonts (`Inter`, `JetBrains Mono`), and glassmorphism styling in `tailwind.config.js` and `src/index.css`.
   - Type Contracts & WebSocket Hook: Implemented `src/types/assistant.ts` with strict WebSocket contracts and `src/hooks/useAssistantSocket.ts` with exponential backoff reconnection (`Math.min(1000 * 1.5^retry, 15000)`), IPv4 address resolution (`ws://127.0.0.1:8000/ws` / Vite proxy fallback to prevent Windows IPv6 connection refusals), and clean state management.
   - Verification: `npm run build` compiled 0 errors, bundling `dist/` cleanly; Vite dev server tested and confirmed returning HTTP 200 on port 5173.
+- **2026-10-27:** Phase 4 (Task 4.2) executed and verified:
+  - Modular UI Components: Built `VoiceOrb.tsx` (4-state reactive visualizer with audio wave equalizer, rotating rings, and click-to-talk/interrupt), `ChatFeed.tsx` (streaming transcripts with role badges, timestamps, auto-scroll, and tool badges), `FileDropzone.tsx` (drag-and-drop multipart upload without manual Content-Type header, active document context card, and clear button), and `SystemHUD.tsx` (connection status, Groq model pill, quick OS action triggers for mute/screenshot/lock, due reminder alert banners, and tool execution log).
+  - App Integration: Integrated into single-screen non-scrolling 3-column HUD viewport (`25% SystemHUD | 50% VoiceOrb & ChatFeed | 25% FileDropzone`) with strict flex constraints (`min-h-0 overflow-y-auto` internal scrolling) and `Ctrl+Space` push-to-talk shortcut.
+  - Verification: `npm run build` completed with zero TypeScript errors and bundled production assets cleanly (`dist/assets/index-D4Li8AvP.js`, `dist/assets/index-BCMBgQnh.css`).
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
 - Python 3.14 on host: pre-built wheels for `PyAudio` are not distributed on PyPI; `sounddevice` with standard library `wave` is used and verified.
 - Active Groq API key has access to `qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, and `whisper-large-v3-turbo`.
+- Always update this file after completing any task in `docs/TASKS.md`.
+
 - Always update this file after completing any task in `docs/TASKS.md`.
