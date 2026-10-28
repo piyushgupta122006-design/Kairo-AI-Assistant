@@ -230,12 +230,19 @@ class STTRecorder:
             logger.info("Barge-in monitor activated on existing stream.")
 
     def stop_barge_in_monitor(self) -> None:
-        """Stop barge-in monitoring and return to OFF mode."""
+        """
+        Stop barge-in monitoring and return to OFF mode.
+        If mode has already transitioned to LISTENING (via triggered barge-in),
+        leaves the active recording stream intact without dropping user audio.
+        """
+        should_close = False
         with self._lock:
             if self._mode == "BARGE_IN_MONITOR":
                 self._mode = "OFF"
-        self._close_stream()
-        logger.info("Barge-in monitor stopped.")
+                should_close = True
+        if should_close:
+            self._close_stream()
+            logger.info("Barge-in monitor stopped.")
 
     def stop_and_transcribe(self) -> Optional[str]:
         """

@@ -18,11 +18,12 @@ from server.config import settings
 from server.core.llm import SYSTEM_PROMPT, TOOL_REGISTRY, groq_brain
 from server.core.stt import STTRecorder, stt_recorder
 from server.core.tts import TTSWorker, tts_worker
+from server.main import DIRECT_TOOL_REGISTRY, parse_imperative_os_command
 from server.tools import os_control
 
 
 def test_native_sapi_tts_multiturn_and_interruption():
-    print("\n--- [TEST 1/4] Native SAPI TTS Multi-Turn & Instant Purge Interrupt ---")
+    print("\n--- [TEST 1/5] Native SAPI TTS Multi-Turn & Instant Purge Interrupt ---")
     
     # 1. Multi-turn playback: Two consecutive utterances
     first_done = []
@@ -82,7 +83,7 @@ def test_native_sapi_tts_multiturn_and_interruption():
 
 
 def test_stt_vad_and_barge_in_module():
-    print("\n--- [TEST 2/4] STT VAD Module, Ring Buffer & Grace Window Tuning ---")
+    print("\n--- [TEST 2/5] STT VAD Module, Ring Buffer & Calibrated Barge-In ---")
     
     # 1. Instance and class validation
     assert isinstance(stt_recorder, STTRecorder), "stt_recorder is not an instance of STTRecorder"
@@ -92,17 +93,32 @@ def test_stt_vad_and_barge_in_module():
     assert stt_recorder._preroll.maxlen == 13, f"_preroll maxlen must be 13 (got {stt_recorder._preroll.maxlen})"
     print("  [OK] Pre-roll ring buffer verified (deque maxlen=13, covers ~400ms at 16kHz).")
 
-    # 3. VAD / Barge-In configuration parameters
+    # 3. Calibrated VAD / Barge-In configuration parameters
     assert settings.VAD_RMS_THRESHOLD == 350.0, f"Expected VAD_RMS_THRESHOLD=350.0, got {settings.VAD_RMS_THRESHOLD}"
     assert settings.VAD_SILENCE_SECONDS == 1.2, f"Expected VAD_SILENCE_SECONDS=1.2, got {settings.VAD_SILENCE_SECONDS}"
-    assert settings.BARGE_IN_RMS_THRESHOLD == 1200.0, f"Expected BARGE_IN_RMS_THRESHOLD=1200.0, got {settings.BARGE_IN_RMS_THRESHOLD}"
-    assert settings.BARGE_IN_FRAMES_REQUIRED == 3, f"Expected BARGE_IN_FRAMES_REQUIRED=3, got {settings.BARGE_IN_FRAMES_REQUIRED}"
+    assert settings.BARGE_IN_RMS_THRESHOLD == 450.0, f"Expected BARGE_IN_RMS_THRESHOLD=450.0, got {settings.BARGE_IN_RMS_THRESHOLD}"
+    assert settings.BARGE_IN_FRAMES_REQUIRED == 2, f"Expected BARGE_IN_FRAMES_REQUIRED=2, got {settings.BARGE_IN_FRAMES_REQUIRED}"
     assert settings.BARGE_IN_GRACE_MS == 600, f"Expected BARGE_IN_GRACE_MS=600, got {settings.BARGE_IN_GRACE_MS}"
     print(f"  [OK] VAD Tuning: Threshold={settings.VAD_RMS_THRESHOLD} RMS, Silence Cutoff={settings.VAD_SILENCE_SECONDS}s.")
-    print(f"  [OK] Barge-In Tuning: Threshold={settings.BARGE_IN_RMS_THRESHOLD} RMS across {settings.BARGE_IN_FRAMES_REQUIRED} frames.")
+    print(f"  [OK] Calibrated Barge-In: Threshold={settings.BARGE_IN_RMS_THRESHOLD} RMS across {settings.BARGE_IN_FRAMES_REQUIRED} frames (~64ms).")
     print(f"  [OK] Acoustic Echo Guard: {settings.BARGE_IN_GRACE_MS}ms grace window enforced.")
 
-    # 4. Interface signature validation
+    # 4. Verify barge-in transition doesn't drop audio when stop_barge_in_monitor is called
+    with stt_recorder._lock:
+        stt_recorder._mode = "BARGE_IN_MONITOR"
+        # Simulate barge-in trigger transition to LISTENING
+        stt_recorder._mode = "LISTENING"
+    
+    # Calling stop_barge_in_monitor while in LISTENING must NOT revert to OFF or drop audio
+    stt_recorder.stop_barge_in_monitor()
+    assert stt_recorder._mode == "LISTENING", f"Expected mode to stay LISTENING, got {stt_recorder._mode}"
+    print("  [OK] Barge-in transition preserved: stop_barge_in_monitor does not drop LISTENING mode.")
+    
+    # Reset mode
+    with stt_recorder._lock:
+        stt_recorder._mode = "OFF"
+
+    # 5. Interface signature validation
     assert callable(stt_recorder.start_recording), "start_recording must be callable"
     assert callable(stt_recorder.start_barge_in_monitor), "start_barge_in_monitor must be callable"
     assert callable(stt_recorder.stop_barge_in_monitor), "stop_barge_in_monitor must be callable"
@@ -110,8 +126,60 @@ def test_stt_vad_and_barge_in_module():
     print("  [OK] STT VAD and Barge-In interface signatures verified.")
 
 
+def test_fast_path_os_intent_router():
+    print("\n--- [TEST 3/5] Deterministic Fast-Path Intent Router (English & Hinglish) ---")
+
+    # 1. Screen Lock tests
+    assert parse_imperative_os_command("lock screen") == {"tool": "lock_screen", "args": {}}
+    assert parse_imperative_os_command("lock the screen") == {"tool": "lock_screen", "args": {}}
+    assert parse_imperative_os_command("lock my pc") == {"tool": "lock_screen", "args": {}}
+    assert parse_imperative_os_command("lock workstation") == {"tool": "lock_screen", "args": {}}
+    assert parse_imperative_os_command("screen lock") == {"tool": "lock_screen", "args": {}}
+    print("  [OK] Fast-path Screen Lock patterns verified.")
+
+    # 2. Screenshot tests (English + Hinglish)
+    assert parse_imperative_os_command("take a screenshot") == {"tool": "take_screenshot", "args": {}}
+    assert parse_imperative_os_command("take screenshot") == {"tool": "take_screenshot", "args": {}}
+    assert parse_imperative_os_command("capture screen") == {"tool": "take_screenshot", "args": {}}
+    assert parse_imperative_os_command("capture screenshot") == {"tool": "take_screenshot", "args": {}}
+    assert parse_imperative_os_command("screenshot lo") == {"tool": "take_screenshot", "args": {}}
+    assert parse_imperative_os_command("screenshot kheecho") == {"tool": "take_screenshot", "args": {}}
+    assert parse_imperative_os_command("screenshot capture") == {"tool": "take_screenshot", "args": {}}
+    print("  [OK] Fast-path Screenshot patterns (English & Hinglish) verified.")
+
+    # 3. Mute / Unmute tests (English + Hinglish toggle)
+    assert parse_imperative_os_command("mute") == {"tool": "mute_volume", "args": {"state": None}}
+    assert parse_imperative_os_command("unmute") == {"tool": "mute_volume", "args": {"state": None}}
+    assert parse_imperative_os_command("mute audio") == {"tool": "mute_volume", "args": {"state": None}}
+    assert parse_imperative_os_command("awaaz band") == {"tool": "mute_volume", "args": {"state": None}}
+    print("  [OK] Fast-path Mute/Unmute patterns (English & Hinglish) verified.")
+
+    # 4. Volume Set tests
+    assert parse_imperative_os_command("set volume to 50") == {"tool": "set_volume", "args": {"level": 50}}
+    assert parse_imperative_os_command("set volume 80") == {"tool": "set_volume", "args": {"level": 80}}
+    assert parse_imperative_os_command("volume 30") == {"tool": "set_volume", "args": {"level": 30}}
+    assert parse_imperative_os_command("set volume to 120") == {"tool": "set_volume", "args": {"level": 100}}  # Clamped
+    print("  [OK] Fast-path Volume Set patterns and clamping verified.")
+
+    # 5. Informational Queries and Non-OS commands MUST return None (route to LLM)
+    assert parse_imperative_os_command("where are screenshots saved?") is None
+    assert parse_imperative_os_command("how does screen lock work?") is None
+    assert parse_imperative_os_command("what is the volume level?") is None
+    assert parse_imperative_os_command("kahan saved hain screenshots?") is None
+    assert parse_imperative_os_command("kaise lock karte hain screen?") is None
+    assert parse_imperative_os_command("summarize the uploaded document") is None
+    assert parse_imperative_os_command("remind me to call John in 5 minutes") is None
+    assert parse_imperative_os_command("what is artificial intelligence?") is None
+    print("  [OK] Informational queries and non-OS prompts correctly bypass fast-path to LLM.")
+
+    # 6. Verify DIRECT_TOOL_REGISTRY includes all fast-path targets
+    for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume"]:
+        assert tool_name in DIRECT_TOOL_REGISTRY, f"DIRECT_TOOL_REGISTRY missing {tool_name}"
+    print("  [OK] DIRECT_TOOL_REGISTRY fully maps all fast-path handlers.")
+
+
 def test_os_control_toggle_mute_lock_and_screenshot():
-    print("\n--- [TEST 3/4] OS Control: Toggle Mute, Lock Screen & Screenshot Telemetry ---")
+    print("\n--- [TEST 4/5] OS Control: Toggle Mute, Lock Screen & Screenshot Telemetry ---")
     
     # 1. mute_volume(None) toggle behavior
     current_vol = os_control.get_volume()
@@ -133,7 +201,6 @@ def test_os_control_toggle_mute_lock_and_screenshot():
         print("  [OK] mute_volume(None) bidirectional toggle verified.")
     else:
         print(f"  [INFO] Audio endpoint query not available in current session: {current_vol.get('message')}")
-        # Validate signature supports None
         sig = inspect.signature(os_control.mute_volume)
         assert sig.parameters["state"].default is None, "mute_volume state default must be None"
         print("  [OK] mute_volume signature verified with default state=None.")
@@ -164,7 +231,7 @@ def test_os_control_toggle_mute_lock_and_screenshot():
 
 
 def test_llm_brain_system_prompt_rules():
-    print("\n--- [TEST 4/4] LLM Brain Intent-Safe System Prompt & Tool Calling Rules ---")
+    print("\n--- [TEST 5/5] LLM Brain Intent-Safe System Prompt & Tool Calling Rules ---")
     
     # 1. Prompt content check
     assert "CRITICAL TOOL CALLING RULES:" in SYSTEM_PROMPT, "SYSTEM_PROMPT missing CRITICAL TOOL CALLING RULES"
@@ -190,11 +257,11 @@ if __name__ == "__main__":
     try:
         test_native_sapi_tts_multiturn_and_interruption()
         test_stt_vad_and_barge_in_module()
+        test_fast_path_os_intent_router()
         test_os_control_toggle_mute_lock_and_screenshot()
         test_llm_brain_system_prompt_rules()
         print("\n======================================================================")
-        print("  >>> ALL 4 VERIFICATION TEST SUITES PASSED SUCCESSFULLY [OK] <<<")
+        print("  >>> ALL 5 VERIFICATION TEST SUITES PASSED SUCCESSFULLY [OK] <<<")
         print("======================================================================")
     finally:
         tts_worker.shutdown()
-

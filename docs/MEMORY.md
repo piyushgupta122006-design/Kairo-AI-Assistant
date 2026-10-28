@@ -58,6 +58,12 @@
   - Client HUD: Updated `client/src/types/assistant.ts`, `client/src/hooks/useAssistantSocket.ts`, `client/src/components/SystemHUD.tsx`, and `client/src/App.tsx` with `sendDirectTool` wiring for instant OS buttons (MUTE, SCREEN, LOCK).
   - Verification: `npm --prefix client run build` compiled with 0 TypeScript errors; `server/test_multimodal_vad.py` passed all 4 test suites.
 
+- **2026-10-28:** Barge-In Calibration & Fast-Path OS Intent Router:
+  - `server/config.py`: Calibrated `BARGE_IN_RMS_THRESHOLD` default to 450.0 (down from 1200.0, matching normal speech at conversational distances) and `BARGE_IN_FRAMES_REQUIRED` to 2 frames (~64ms) for instant responsiveness.
+  - `server/core/stt.py`: Updated `stop_barge_in_monitor()` to only close the audio stream if still in `BARGE_IN_MONITOR` mode; if triggered into `LISTENING`, the audio stream and pre-roll buffers remain active without clipping or dropping user utterances.
+  - `server/main.py`: Built `parse_imperative_os_command()` deterministic fast-path intent router supporting English and Hindi/Hinglish imperative actions (Screen Lock, Screenshot, Mute/Unmute toggle, Volume Set) with 0ms LLM latency, while protecting informational queries ("where are screenshots saved?", "how does screen lock work?") to route cleanly to Groq LLM. Updated `on_complete` callback to prevent overwriting `LISTENING` state during barge-in interruptions. Added `set_volume` to `DIRECT_TOOL_REGISTRY`.
+  - Verification: `server/test_multimodal_vad.py` passed all 5 test suites; `npm --prefix client run build` compiled with 0 errors.
+
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
 - Python 3.14 on host: pre-built wheels for `PyAudio` are not distributed on PyPI; `sounddevice` with standard library `wave` is used and verified.

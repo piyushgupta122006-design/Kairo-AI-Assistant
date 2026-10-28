@@ -21,4 +21,5 @@
 
 ## Post-Release Enhancements & Multimodal Upgrades
 - [x] **Task 5.1:** Surgical bug fixes to OS control (`lock_screen` default, screenshot path feedback) and `tts.py` COM thread worker initialization.
-- [x] **Task 5.2:** Dynamic multimodal interaction, energy-based VAD (auto-stop), barge-in interruption with acoustic echo guard, native SAPI SpVoice TTS, and direct OS tool dispatching. 
+- [x] **Task 5.2:** Dynamic multimodal interaction, energy-based VAD (auto-stop), barge-in interruption with acoustic echo guard, native SAPI SpVoice TTS, and direct OS tool dispatching.
+- [x] **Task 5.3:** Barge-In calibration (450 RMS / 2 frames) and deterministic fast-path intent router for English/Hinglish OS actions with 0ms LLM latency. 

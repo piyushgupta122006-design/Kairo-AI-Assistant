@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -60,7 +61,47 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
     "lock_screen": os_control.lock_screen,
     "take_screenshot": os_control.take_screenshot,
     "mute_volume": os_control.mute_volume,
+    "set_volume": os_control.set_volume,
 }
+
+
+def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
+    """
+    Fast deterministic intent router for imperative OS actions (English & Hinglish).
+    Bypasses LLM for 0ms latency and 100% execution reliability on core actions.
+    Returns dict with 'tool' and 'args' if matched, otherwise None.
+    """
+    clean = text.lower().strip()
+    if not clean:
+        return None
+
+    # Informational question check — questions should route to LLM
+    if re.search(r"^(where|how|why|what|when|which|kahan|kaise|kyun|kya)\b|\?$", clean):
+        return None
+
+    # 1. Screen Lock: e.g. "lock screen", "lock the pc", "screen lock", "lock workstation"
+    if re.search(r"\b(lock\s*(?:the\s+|my\s+)?(screen|pc|workstation)|screen\s*lock)\b", clean):
+        return {"tool": "lock_screen", "args": {}}
+
+    # 2. Screenshot: e.g. "take a screenshot", "capture screen", "screenshot lo", "screenshot kheecho"
+    if re.search(r"\b(take\s*(?:a\s*)?screenshot|capture\s*(?:the\s+)?(screen|screenshot)|screenshot\s*(lo|kheecho|capture))\b", clean):
+        return {"tool": "take_screenshot", "args": {}}
+
+    # 3. Mute / Unmute (Toggle): e.g. "mute", "unmute", "awaaz band"
+    if re.search(r"\b(mute|unmute|awaaz\s*band)\b", clean):
+        return {"tool": "mute_volume", "args": {"state": None}}
+
+    # 4. Volume Set: e.g. "set volume to 50", "volume 70"
+    vol_match = re.search(r"\b(?:set\s*volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)
+    if vol_match:
+        val_str = vol_match.group(1) or vol_match.group(2)
+        try:
+            level = max(0, min(100, int(val_str)))
+            return {"tool": "set_volume", "args": {"level": level}}
+        except ValueError:
+            pass
+
+    return None
 
 
 class ConnectionManager:
@@ -145,7 +186,10 @@ manager = ConnectionManager()
 
 async def handle_user_command(text: str, is_voice: bool = False) -> None:
     """
-    Process incoming user voice or text command through Groq LLM tool dispatcher.
+    Process incoming user voice or text command.
+    Checks deterministic fast-path OS intent router first.
+    If matched, executes direct tool without LLM roundtrip.
+    Otherwise dispatches to Groq LLM brain.
     Modality mirroring:
     - is_voice=True  → broadcast transcript + trigger TTS + start barge-in monitor.
     - is_voice=False → broadcast transcript only, no TTS (text in → text out).
@@ -155,6 +199,45 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
         return
 
     await manager.broadcast_transcript(role="user", text=clean_text)
+
+    # 1. Fast-Path Deterministic Intent Router for Imperative OS Actions
+    fast_tool = parse_imperative_os_command(clean_text)
+    if fast_tool:
+        tool_name = fast_tool["tool"]
+        args = fast_tool["args"]
+        handler = DIRECT_TOOL_REGISTRY.get(tool_name)
+        if handler:
+            logger.info(f"Fast-path OS command matched: '{clean_text}' -> {tool_name}({args})")
+            try:
+                tool_result = await asyncio.to_thread(handler, **args)
+                status = tool_result.get("status", "success")
+                detail = tool_result.get("message", "Done.")
+            except Exception as e:
+                status = "error"
+                detail = str(e)
+
+            await manager.broadcast_tool_execution(tool=tool_name, status=status, detail=detail)
+            await manager.broadcast_transcript(role="assistant", text=detail)
+
+            if is_voice:
+                def on_start() -> None:
+                    manager.set_state_threadsafe("SPEAKING")
+                    if manager._loop and manager._loop.is_running():
+                        asyncio.run_coroutine_threadsafe(
+                            _start_barge_in_monitor_async(), manager._loop
+                        )
+
+                def on_complete() -> None:
+                    stt_recorder.stop_barge_in_monitor()
+                    if manager.current_state == "SPEAKING":
+                        manager.set_state_threadsafe("IDLE")
+
+                tts_worker.speak(detail, on_start=on_start, on_complete=on_complete)
+            else:
+                await manager.set_state("IDLE")
+            return
+
+    # 2. General Intent & Flexible Query Processing via Groq LLM Brain
     await manager.set_state("THINKING")
 
     try:
@@ -185,7 +268,8 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
 
             def on_complete() -> None:
                 stt_recorder.stop_barge_in_monitor()
-                manager.set_state_threadsafe("IDLE")
+                if manager.current_state == "SPEAKING":
+                    manager.set_state_threadsafe("IDLE")
 
             tts_worker.speak(result.text, on_start=on_start, on_complete=on_complete)
         else:
