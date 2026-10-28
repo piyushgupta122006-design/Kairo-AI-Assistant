@@ -27,18 +27,16 @@ class _CallableBool:
 
 class TTSWorker:
     """
-    Isolated background TTS worker around pyttsx3.
-    Runs speech synthesis in a dedicated OS thread with COM initialization to prevent
-    blocking the FastAPI asyncio event loop. Supports instant speech interruption and
-    automatic _inLoop state recovery.
+    Isolated background TTS worker using native Windows SAPI SpVoice via comtypes.
+    Runs speech synthesis in a dedicated OS thread with COM initialization.
+    Supports instant speech interruption via SVSFPurgeBeforeSpeak.
+    Permanently fixes the pyttsx3 _inLoop multi-turn playback bug.
     """
 
-    def __init__(self, rate: int = 180, volume: float = 1.0) -> None:
-        self.rate = rate
-        self.volume = volume
+    def __init__(self) -> None:
         self._queue: queue.Queue = queue.Queue()
         self._is_speaking = False
-        self._engine = None
+        self._voice = None  # comtypes SpVoice — created inside worker thread
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
 
@@ -49,27 +47,22 @@ class TTSWorker:
         )
         self._thread.start()
 
-    def _init_engine(self) -> None:
-        """Initialize pyttsx3 SAPI5 engine inside the worker thread context."""
+    def _init_voice(self) -> None:
+        """Initialize native SAPI SpVoice inside the worker thread context."""
         try:
-            import pyttsx3
-            self._engine = pyttsx3.init("sapi5")
-            self._engine.setProperty("rate", self.rate)
-            self._engine.setProperty("volume", self.volume)
-            logger.info("TTS SAPI5 Engine initialized successfully.")
+            import comtypes
+            import comtypes.client  # type: ignore
+            comtypes.CoInitialize()
+            self._voice = comtypes.client.CreateObject("SAPI.SpVoice")
+            self._voice.Volume = 100
+            self._voice.Rate = 1
+            logger.info("TTS native SAPI SpVoice initialized successfully.")
         except Exception as e:
-            logger.error(f"Failed to initialize pyttsx3 SAPI5 engine: {e}")
-            self._engine = None
+            logger.error(f"Failed to initialize SAPI SpVoice: {e}")
+            self._voice = None
 
     def _worker_loop(self) -> None:
-        # Initialize COM on the dedicated background thread for Windows SAPI5
-        try:
-            import comtypes  # type: ignore
-            comtypes.CoInitialize()
-        except Exception as e:
-            logger.warning(f"COM initialization note: {e}")
-
-        self._init_engine()
+        self._init_voice()
 
         while not self._stop_event.is_set():
             try:
@@ -82,10 +75,10 @@ class TTSWorker:
 
             cmd, payload, on_start, on_complete = item
             if cmd == "speak":
-                if not self._engine:
-                    self._init_engine()
+                if not self._voice:
+                    self._init_voice()
 
-                if self._engine:
+                if self._voice:
                     with self._lock:
                         self._is_speaking = True
 
@@ -96,24 +89,11 @@ class TTSWorker:
                             logger.error(f"Error in on_start callback: {cb_err}")
 
                     try:
-                        # Reset any lingering inLoop state from prior interrupted speech
-                        if getattr(self._engine, "_inLoop", False):
-                            self._engine._inLoop = False
-
-                        self._engine.say(payload)
-                        self._engine.runAndWait()
+                        # Synchronous speak — blocks until utterance finishes
+                        self._voice.Speak(payload, 0)
                     except Exception as speak_err:
-                        logger.error(f"pyttsx3 execution error: {speak_err}")
-                        if getattr(self._engine, "_inLoop", False):
-                            self._engine._inLoop = False
-                        if hasattr(self._engine, "proxy") and hasattr(self._engine.proxy, "setBusy"):
-                            try:
-                                self._engine.proxy.setBusy(False)
-                            except Exception:
-                                pass
+                        logger.error(f"SAPI SpVoice speak error: {speak_err}")
                     finally:
-                        if getattr(self._engine, "_inLoop", False):
-                            self._engine._inLoop = False
                         with self._lock:
                             self._is_speaking = False
 
@@ -146,7 +126,7 @@ class TTSWorker:
 
     def stop_speaking(self) -> None:
         """Interrupt any ongoing utterance immediately and flush pending queue."""
-        # Explicitly drain all pending items from the speech queue
+        # Drain all pending items first so interrupted speech is not resumed
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
@@ -155,13 +135,13 @@ class TTSWorker:
                 break
 
         with self._lock:
-            if self._is_speaking and self._engine:
+            if self._voice:
                 try:
-                    self._engine.stop()
+                    # SVSFPurgeBeforeSpeak (1) | SVSFlagsAsync (2) = 3
+                    # Instantly kills active audio hardware output and returns immediately
+                    self._voice.Speak("", 3)
                 except Exception as e:
-                    logger.warning(f"Error stopping TTS engine (guarded): {e}")
-                if getattr(self._engine, "_inLoop", False):
-                    self._engine._inLoop = False
+                    logger.warning(f"Error purging SAPI speech (guarded): {e}")
             self._is_speaking = False
 
     @property

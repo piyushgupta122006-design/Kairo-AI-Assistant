@@ -64,6 +64,10 @@ export const useAssistantSocket = (): AssistantSocketHook => {
     sendMessage({ type: 'STOP_SPEAKING' });
   }, [sendMessage]);
 
+  const sendDirectTool = useCallback((tool: string, args?: Record<string, unknown>) => {
+    sendMessage({ type: 'DIRECT_TOOL', payload: { tool, args } });
+  }, [sendMessage]);
+
   const dismissAlert = useCallback((id: number) => {
     setReminderAlerts((prev) => prev.filter((alert) => alert.id !== id));
   }, []);
@@ -212,6 +216,7 @@ export const useAssistantSocket = (): AssistantSocketHook => {
     stopListening,
     sendTextCommand,
     stopSpeaking,
+    sendDirectTool,
     dismissAlert,
     clearTranscripts,
   };

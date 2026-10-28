@@ -112,15 +112,23 @@ def set_volume(level: int) -> Dict[str, Any]:
             pass
 
 
-def mute_volume(state: bool = True) -> Dict[str, Any]:
+def mute_volume(state: Optional[bool] = None) -> Dict[str, Any]:
     """
     Mute or unmute master system volume.
+    When state is None, queries current mute status and toggles it.
     Initializes Windows COM on the calling thread.
     """
     import comtypes
     try:
         comtypes.CoInitialize()
         endpoint = _get_audio_endpoint()
+
+        # Auto-toggle when no explicit state given
+        if state is None:
+            current = bool(endpoint.GetMute())
+            state = not current
+            logger.info(f"Auto-toggling mute: current={current} -> new={state}")
+
         endpoint.SetMute(1 if state else 0, None)
         status_text = "muted" if state else "unmuted"
         logger.info(f"Master volume {status_text}")

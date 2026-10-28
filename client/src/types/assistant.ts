@@ -29,7 +29,8 @@ export type ClientWSMessage =
   | { type: 'START_LISTENING' }
   | { type: 'STOP_LISTENING' }
   | { type: 'TEXT_COMMAND'; payload: { text: string } }
-  | { type: 'STOP_SPEAKING' };
+  | { type: 'STOP_SPEAKING' }
+  | { type: 'DIRECT_TOOL'; payload: { tool: string; args?: Record<string, unknown> } };
 
 // Server to Client Messages
 export type ServerWSMessage =
@@ -48,6 +49,7 @@ export interface AssistantSocketHook {
   stopListening: () => void;
   sendTextCommand: (text: string) => void;
   stopSpeaking: () => void;
+  sendDirectTool: (tool: string, args?: Record<string, unknown>) => void;
   dismissAlert: (id: number) => void;
   clearTranscripts: () => void;
 }

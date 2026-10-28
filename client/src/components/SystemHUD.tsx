@@ -20,7 +20,7 @@ interface SystemHUDProps {
   toolExecutions: ToolExecutionItem[];
   reminderAlerts: ReminderAlertItem[];
   onDismissAlert: (id: number) => void;
-  onQuickAction: (command: string) => void;
+  onDirectTool: (tool: string, args?: Record<string, unknown>) => void;
 }
 
 export const SystemHUD: React.FC<SystemHUDProps> = ({
@@ -29,7 +29,7 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
   toolExecutions,
   reminderAlerts,
   onDismissAlert,
-  onQuickAction,
+  onDirectTool,
 }) => {
   return (
     <div className="flex flex-col h-full overflow-hidden space-y-3.5">
@@ -97,7 +97,7 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
         <div className="grid grid-cols-3 gap-2">
           {/* Mute Button */}
           <button
-            onClick={() => onQuickAction('Mute audio')}
+            onClick={() => onDirectTool('mute_volume')}
             className="p-2.5 rounded-lg bg-black/40 hover:bg-surface-card border border-surface-border hover:border-accent-idle/50 text-hud-primary hover:text-white flex flex-col items-center justify-center space-y-1.5 transition-all text-center group"
             title="Toggle Mute Volume"
           >
@@ -107,7 +107,7 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
 
           {/* Screenshot Button */}
           <button
-            onClick={() => onQuickAction('Take a screenshot')}
+            onClick={() => onDirectTool('take_screenshot')}
             className="p-2.5 rounded-lg bg-black/40 hover:bg-surface-card border border-surface-border hover:border-accent-idle/50 text-hud-primary hover:text-white flex flex-col items-center justify-center space-y-1.5 transition-all text-center group"
             title="Capture Screenshot"
           >
@@ -117,7 +117,7 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
 
           {/* Lock Screen Button */}
           <button
-            onClick={() => onQuickAction('Lock screen')}
+            onClick={() => onDirectTool('lock_screen')}
             className="p-2.5 rounded-lg bg-black/40 hover:bg-surface-card border border-surface-border hover:border-accent-listening/50 text-hud-primary hover:text-white flex flex-col items-center justify-center space-y-1.5 transition-all text-center group"
             title="Lock Windows Screen"
           >

@@ -15,7 +15,7 @@ from core import memory_db
 from core.llm import LLMResult, groq_brain
 from core.stt import stt_recorder
 from core.tts import tts_worker
-from tools import file_reader, reminders
+from tools import file_reader, os_control, reminders
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,6 +53,13 @@ active_file_context: Dict[str, Any] = {
     "content": "",
     "char_count": 0,
     "truncated": False,
+}
+
+# Direct tool registry — bypasses LLM for instant hardware control
+DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
+    "lock_screen": os_control.lock_screen,
+    "take_screenshot": os_control.take_screenshot,
+    "mute_volume": os_control.mute_volume,
 }
 
 
@@ -136,29 +143,27 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
-async def handle_user_command(text: str) -> None:
+async def handle_user_command(text: str, is_voice: bool = False) -> None:
     """
     Process incoming user voice or text command through Groq LLM tool dispatcher.
-    Synchronous Groq calls run inside asyncio.to_thread so FastAPI event loop never freezes.
-    Injects active document context selectively when queried.
+    Modality mirroring:
+    - is_voice=True  → broadcast transcript + trigger TTS + start barge-in monitor.
+    - is_voice=False → broadcast transcript only, no TTS (text in → text out).
     """
     clean_text = text.strip()
     if not clean_text:
         return
 
-    # Broadcast user's command
     await manager.broadcast_transcript(role="user", text=clean_text)
     await manager.set_state("THINKING")
 
     try:
-        # Groq tool dispatch executed off the main async event loop
         result: LLMResult = await asyncio.to_thread(
             groq_brain.process_message,
             clean_text,
             file_context=active_file_context,
         )
 
-        # Broadcast telemetry for every executed tool
         for event in result.tool_events:
             await manager.broadcast_tool_execution(
                 tool=event["tool"],
@@ -166,35 +171,61 @@ async def handle_user_command(text: str) -> None:
                 detail=event["detail"],
             )
 
-        # Broadcast assistant final transcript
         await manager.broadcast_transcript(role="assistant", text=result.text)
 
-        # Trigger non-blocking speech playback
-        def on_start() -> None:
-            manager.set_state_threadsafe("SPEAKING")
+        if is_voice:
+            # Voice in → Voice out: trigger TTS and start barge-in after speech begins
+            def on_start() -> None:
+                manager.set_state_threadsafe("SPEAKING")
+                # Start barge-in monitor after TTS begins (grace window applied inside stt.py)
+                if manager._loop and manager._loop.is_running():
+                    asyncio.run_coroutine_threadsafe(
+                        _start_barge_in_monitor_async(), manager._loop
+                    )
 
-        def on_complete() -> None:
-            manager.set_state_threadsafe("IDLE")
+            def on_complete() -> None:
+                stt_recorder.stop_barge_in_monitor()
+                manager.set_state_threadsafe("IDLE")
 
-        tts_worker.speak(result.text, on_start=on_start, on_complete=on_complete)
+            tts_worker.speak(result.text, on_start=on_start, on_complete=on_complete)
+        else:
+            # Text in → Text out: no TTS
+            await manager.set_state("IDLE")
 
     except Exception as e:
         logger.error(f"Error handling command '{clean_text}': {e}")
-        error_msg = f"System error processing command: {e}"
-        await manager.broadcast_transcript(role="assistant", text=error_msg)
+        await manager.broadcast_transcript(role="assistant", text=f"System error: {e}")
         await manager.set_state("IDLE")
+
+
+async def _start_barge_in_monitor_async() -> None:
+    """Async wrapper to start barge-in monitor with threadsafe callbacks."""
+    loop = manager._loop
+
+    async def _handle_barge_in() -> None:
+        tts_worker.stop_speaking()
+        await manager.set_state("LISTENING")
+
+    async def _handle_vad_auto_stop() -> None:
+        text = await asyncio.to_thread(stt_recorder.stop_and_transcribe)
+        if text:
+            await handle_user_command(text, is_voice=True)
+        else:
+            await manager.set_state("IDLE")
+
+    stt_recorder.start_barge_in_monitor(
+        on_barge_in=_handle_barge_in,
+        on_auto_stop=_handle_vad_auto_stop,
+    )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Store running event loop for threadsafe callbacks
     loop = asyncio.get_running_loop()
     manager.set_loop(loop)
-    
-    # 1. Initialize SQLite Database with WAL mode
-    memory_db.init_db()
+    stt_recorder.set_event_loop(loop)  # Register loop for threadsafe VAD callbacks
 
-    # 2. Start APScheduler background scheduler for reminders with WebSocket alert callback
+    memory_db.init_db()
     reminders.start_reminder_scheduler(
         broadcast_callback=manager.broadcast_reminder_alert_threadsafe
     )
@@ -213,7 +244,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -228,7 +258,7 @@ async def health_check() -> HealthResponse:
     return HealthResponse(state=manager.current_state)
 
 
-# --- Universal File Reader REST Endpoints (Task 3.1) ---
+# --- Universal File Reader REST Endpoints ---
 
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
@@ -250,7 +280,6 @@ async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
         if parsed.get("status") == "error":
             raise HTTPException(status_code=400, detail=parsed.get("message"))
 
-        # Update active session context
         active_file_context["filename"] = file.filename
         active_file_context["content"] = parsed["content"]
         active_file_context["char_count"] = parsed["char_count"]
@@ -258,7 +287,6 @@ async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
 
         logger.info(f"Loaded file '{file.filename}' into active context ({parsed['char_count']} chars).")
 
-        # Notify UI via WebSocket transcript
         status_msg = (
             f"Loaded document '{file.filename}' ({parsed['char_count']} chars)"
             + (" [truncated to 8k context]" if parsed["truncated"] else "")
@@ -283,7 +311,6 @@ async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
 
 @app.get("/api/context", response_model=ContextResponse)
 async def get_active_context() -> ContextResponse:
-    """Retrieve metadata of the currently active document context."""
     return ContextResponse(
         active=bool(active_file_context["filename"]),
         filename=active_file_context["filename"],
@@ -294,7 +321,6 @@ async def get_active_context() -> ContextResponse:
 
 @app.delete("/api/context")
 async def clear_active_context() -> Dict[str, Any]:
-    """Clear currently loaded document from session context."""
     cleared_name = active_file_context["filename"]
     active_file_context["filename"] = None
     active_file_context["content"] = ""
@@ -324,28 +350,56 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 continue
 
             if msg_type == "START_LISTENING":
-                # Start non-blocking microphone recording
-                started = await asyncio.to_thread(stt_recorder.start_recording)
+                async def _vad_auto_stop_cb() -> None:
+                    text = await asyncio.to_thread(stt_recorder.stop_and_transcribe)
+                    if text:
+                        await handle_user_command(text, is_voice=True)
+                    else:
+                        await manager.set_state("IDLE")
+
+                started = await asyncio.to_thread(stt_recorder.start_recording, _vad_auto_stop_cb)
                 if started:
                     await manager.set_state("LISTENING")
 
             elif msg_type == "STOP_LISTENING":
                 await manager.set_state("THINKING")
-                # Stop recording and transcribe audio via Groq Whisper in thread
                 transcribed_text = await asyncio.to_thread(stt_recorder.stop_and_transcribe)
                 if transcribed_text:
-                    await handle_user_command(transcribed_text)
+                    await handle_user_command(transcribed_text, is_voice=True)
                 else:
                     await manager.set_state("IDLE")
 
             elif msg_type == "STOP_SPEAKING":
                 tts_worker.stop_speaking()
+                stt_recorder.stop_barge_in_monitor()
                 await manager.set_state("IDLE")
 
             elif msg_type == "TEXT_COMMAND":
                 text = payload.get("text", "").strip()
                 if text:
-                    await handle_user_command(text)
+                    await handle_user_command(text, is_voice=False)
+
+            elif msg_type == "DIRECT_TOOL":
+                # Bypass LLM — execute OS tool directly for instant hardware control
+                tool_name = payload.get("tool", "")
+                args = payload.get("args", {})
+                handler = DIRECT_TOOL_REGISTRY.get(tool_name)
+                if handler:
+                    try:
+                        tool_result = await asyncio.to_thread(handler, **args)
+                        status = tool_result.get("status", "success")
+                        detail = tool_result.get("message", "Done.")
+                    except Exception as e:
+                        status = "error"
+                        detail = str(e)
+                    await manager.broadcast_tool_execution(tool=tool_name, status=status, detail=detail)
+                    await manager.broadcast_transcript(role="assistant", text=detail)
+                else:
+                    logger.warning(f"Unknown direct tool requested: '{tool_name}'")
+                    await manager.broadcast_transcript(
+                        role="assistant", text=f"Unknown tool: {tool_name}"
+                    )
+                await manager.set_state("IDLE")
 
             else:
                 logger.info(f"Unhandled WebSocket message type: {msg_type}")

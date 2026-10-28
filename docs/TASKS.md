@@ -17,4 +17,8 @@
 ## Phase 4: React Vite Frontend HUD
 - [x] **Task 4.1:** Scaffold `client/` with React + Vite + TypeScript + Tailwind CSS and build `src/hooks/useAssistantSocket.ts`.
 - [x] **Task 4.2:** Build `VoiceOrb.tsx`, `ChatFeed.tsx`, `FileDropzone.tsx`, and `SystemHUD.tsx` adhering strictly to `docs/DESIGN.md`.
-- [x] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently. 
+- [x] **Task 4.3:** Create root `start_kairo.bat` script to launch both FastAPI backend and Vite frontend concurrently.
+
+## Post-Release Enhancements & Multimodal Upgrades
+- [x] **Task 5.1:** Surgical bug fixes to OS control (`lock_screen` default, screenshot path feedback) and `tts.py` COM thread worker initialization.
+- [x] **Task 5.2:** Dynamic multimodal interaction, energy-based VAD (auto-stop), barge-in interruption with acoustic echo guard, native SAPI SpVoice TTS, and direct OS tool dispatching. 

@@ -24,6 +24,7 @@ export const App: React.FC = () => {
     stopListening,
     sendTextCommand,
     stopSpeaking,
+    sendDirectTool,
     dismissAlert,
     clearTranscripts,
   } = useAssistantSocket();
@@ -154,7 +155,7 @@ export const App: React.FC = () => {
             toolExecutions={toolExecutions}
             reminderAlerts={reminderAlerts}
             onDismissAlert={dismissAlert}
-            onQuickAction={sendTextCommand}
+            onDirectTool={sendDirectTool}
           />
         </section>
 

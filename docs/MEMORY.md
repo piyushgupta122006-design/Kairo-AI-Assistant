@@ -1,8 +1,8 @@
 # Project Memory & Agent State Ledger
 
 ## Current Status
-- **Active Phase:** Phase 4 (All Phases Completed & Post-Release Bug Fixes Verified)
-- **Last Completed Task:** Surgical Bug Fixes to OS Control & TTS (`server/tools/os_control.py`, `server/core/tts.py`)
+- **Active Phase:** Phase 4 (All Phases Completed & Dynamic Multimodal Interaction Verified)
+- **Last Completed Task:** Dynamic Multimodal Interaction, VAD, Barge-in, Native SAPI TTS, & Direct OS Tools
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -48,6 +48,15 @@
     - `stop_speaking()` drains all pending queue items and guards `self._engine.stop()` against COM errors.
     - Public API preserved: `speak()`, `stop_speaking()`, `is_speaking` (callable and boolean).
   - Verification: `server/test_tts.py` and `server/test_phase2.py` passed all checks with zero regressions.
+
+- **2026-10-28:** Dynamic Multimodal Interaction, VAD, Barge-In, Native SAPI TTS, & Direct Tool Dispatch:
+  - `server/core/tts.py`: Completely eliminated `pyttsx3` event-loop corruption by transitioning to direct Windows Native SAPI `SpVoice` via `comtypes.client.CreateObject("SAPI.SpVoice")`. Implemented instant speech kill via `voice.Speak("", 3)` (`SVSFPurgeBeforeSpeak`), fully enabling reliable multi-turn spoken dialogue.
+  - `server/core/stt.py`: Implemented energy-based Voice Activity Detection (RMS threshold 350.0) with automatic silence detection (1.2s cutoff). Added a 13-frame (~400ms) pre-roll circular deque buffer to prevent first-syllable clipping, and a barge-in monitor with a 600ms acoustic echo grace window and 1200.0 RMS threshold across 3 frames.
+  - `server/tools/os_control.py`: Updated `mute_volume(state: Optional[bool] = None)` to automatically toggle system mute state when called without arguments (`state=None`).
+  - `server/core/llm.py`: Added explicit system prompt directives separating imperative tool actions from informational queries; reduced Groq completion temperatures to 0.1 for deterministic tool calling.
+  - `server/main.py`: Implemented modality mirroring (voice input triggers audio TTS response; text input returns text-only without audio). Added `DIRECT_TOOL` WebSocket handler for instant LLM-bypassing hardware control, and registered threadsafe event loop callbacks for VAD auto-stop and barge-in.
+  - Client HUD: Updated `client/src/types/assistant.ts`, `client/src/hooks/useAssistantSocket.ts`, `client/src/components/SystemHUD.tsx`, and `client/src/App.tsx` with `sendDirectTool` wiring for instant OS buttons (MUTE, SCREEN, LOCK).
+  - Verification: `npm --prefix client run build` compiled with 0 TypeScript errors; `server/test_multimodal_vad.py` passed all 4 test suites.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.

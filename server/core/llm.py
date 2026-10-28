@@ -163,7 +163,11 @@ When the user requests a reminder or asks to be reminded, call create_reminder w
 When the user asks to see their reminders, call list_reminders.
 After tools execute, confirm the action in one brief, natural sentence.
 If no tool is required, answer the user helpfully and concisely.
-Never invent tool parameters that are not specified in the schema."""
+Never invent tool parameters that are not specified in the schema.
+
+CRITICAL TOOL CALLING RULES:
+- IMPERATIVE ACTION: When the user requests an action (e.g., 'lock screen', 'take screenshot', 'mute', 'set volume to X', 'open code'), call the tool function. NEVER respond claiming an action was completed without issuing the tool call.
+- INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text."""
 
 import re
 
@@ -278,7 +282,7 @@ class GroqBrain:
                 messages=messages,
                 tools=KAIRO_TOOLS,
                 tool_choice="auto",
-                temperature=0.2,
+                temperature=0.1,
                 max_tokens=500,
             )
         except Exception as e:
@@ -338,7 +342,7 @@ class GroqBrain:
                 second_response = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
-                    temperature=0.3,
+                    temperature=0.1,
                     max_tokens=300,
                 )
                 final_text = second_response.choices[0].message.content or "Action completed."

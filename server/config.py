@@ -38,6 +38,13 @@ class Settings(BaseModel):
     SCREENSHOTS_DIR: Path = SERVER_DIR / "storage" / "screenshots"
     DB_PATH: Path = SERVER_DIR / "storage" / "kairo.db"
 
+    # VAD / Barge-In tuning constants
+    VAD_RMS_THRESHOLD: float = Field(default=float(os.getenv("VAD_RMS_THRESHOLD", "350.0")))
+    VAD_SILENCE_SECONDS: float = Field(default=float(os.getenv("VAD_SILENCE_SECONDS", "1.2")))
+    BARGE_IN_RMS_THRESHOLD: float = Field(default=float(os.getenv("BARGE_IN_RMS_THRESHOLD", "1200.0")))
+    BARGE_IN_FRAMES_REQUIRED: int = Field(default=int(os.getenv("BARGE_IN_FRAMES_REQUIRED", "3")))
+    BARGE_IN_GRACE_MS: int = Field(default=int(os.getenv("BARGE_IN_GRACE_MS", "600")))
+
 
 settings = Settings()
 
