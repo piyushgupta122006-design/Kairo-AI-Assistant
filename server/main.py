@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -62,6 +63,7 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
     "take_screenshot": os_control.take_screenshot,
     "mute_volume": os_control.mute_volume,
     "set_volume": os_control.set_volume,
+    "launch_app": os_control.launch_app,
 }
 
 
@@ -75,23 +77,27 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if not clean:
         return None
 
-    # Informational question check — questions should route to LLM
+    # 1. Strict Negation Guard: phrases like "screen lock mat karo" or "don't mute" must NEVER execute OS tools
+    if re.search(r"\b(don't|do\s+not|not|never|mat|nahi|na|stop)\b", clean):
+        return None
+
+    # 2. Informational question check — questions should route to LLM
     if re.search(r"^(where|how|why|what|when|which|kahan|kaise|kyun|kya)\b|\?$", clean):
         return None
 
-    # 1. Screen Lock: e.g. "lock screen", "lock the pc", "screen lock", "lock workstation"
+    # 3. Screen Lock: e.g. "lock screen", "lock the pc", "screen lock", "lock workstation"
     if re.search(r"\b(lock\s*(?:the\s+|my\s+)?(screen|pc|workstation)|screen\s*lock)\b", clean):
         return {"tool": "lock_screen", "args": {}}
 
-    # 2. Screenshot: e.g. "take a screenshot", "capture screen", "screenshot lo", "screenshot kheecho"
-    if re.search(r"\b(take\s*(?:a\s*)?screenshot|capture\s*(?:the\s+)?(screen|screenshot)|screenshot\s*(lo|kheecho|capture))\b", clean):
+    # 4. Screenshot: e.g. "take a screenshot", "capture screen", "screenshot", "ek screenshot", "screenshot lo"
+    if re.search(r"\b(?:take\s*(?:a\s*)?screenshot|capture\s*(?:the\s+)?(?:screen|screenshot)|(?:ek\s+)?screenshot(?:\s*(?:lo|kheecho|capture))?)\b", clean):
         return {"tool": "take_screenshot", "args": {}}
 
-    # 3. Mute / Unmute (Toggle): e.g. "mute", "unmute", "awaaz band"
+    # 5. Mute / Unmute (Toggle): e.g. "mute", "unmute", "awaaz band"
     if re.search(r"\b(mute|unmute|awaaz\s*band)\b", clean):
         return {"tool": "mute_volume", "args": {"state": None}}
 
-    # 4. Volume Set: e.g. "set volume to 50", "volume 70"
+    # 6. Volume Set: e.g. "set volume to 50", "volume 70"
     vol_match = re.search(r"\b(?:set\s*volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)
     if vol_match:
         val_str = vol_match.group(1) or vol_match.group(2)
@@ -101,7 +107,100 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
         except ValueError:
             pass
 
+    # 7. App Launch (English & Hinglish): e.g. "open chrome", "notepad kholo", "launch vs code", "calculator chalu karo"
+    app_patterns = [
+        r"\b(?:open|launch|start|run)\s+(chrome|browser|vs\s*code|code|notepad|calc|calculator|explorer|file\s*explorer|terminal|cmd)\b",
+        r"\b(chrome|browser|vs\s*code|code|notepad|calc|calculator|explorer|file\s*explorer|terminal|cmd)\s+(?:kholo|chalu\s*karo|open\s*karo)\b",
+    ]
+    for pat in app_patterns:
+        m = re.search(pat, clean)
+        if m:
+            raw_app = m.group(1).strip()
+            app_mapping = {
+                "vs code": "code",
+                "code": "code",
+                "calc": "calc",
+                "calculator": "calc",
+                "browser": "chrome",
+                "chrome": "chrome",
+                "file explorer": "explorer",
+                "explorer": "explorer",
+                "notepad": "notepad",
+                "terminal": "terminal",
+                "cmd": "cmd",
+            }
+            canonical_app = app_mapping.get(raw_app, raw_app)
+            return {"tool": "launch_app", "args": {"app_name": canonical_app}}
+
     return None
+
+
+# Track the last assistant speech for Lexical Echo Cancellation Guard
+last_assistant_speech: Dict[str, Any] = {"text": "", "timestamp": 0.0}
+
+# Common English stop words for robust lexical echo cancellation
+STOP_WORDS = {
+    "a", "an", "the", "and", "or", "but", "if", "because", "as", "what",
+    "which", "this", "that", "these", "those", "then", "just", "so", "than",
+    "such", "both", "through", "about", "for", "is", "of", "while", "during",
+    "to", "from", "in", "out", "on", "off", "over", "under", "again", "further",
+    "once", "here", "there", "when", "where", "why", "how", "all",
+    "any", "each", "few", "more", "most", "other", "some",
+    "no", "nor", "not", "only", "own", "same", "too", "very",
+    "s", "t", "can", "will", "don", "should", "now", "i", "me", "my", "myself",
+    "we", "our", "ours", "ourselves", "you", "your", "yours", "yourself",
+    "yourselves", "he", "him", "his", "himself", "she", "her", "hers",
+    "herself", "it", "its", "itself", "they", "them", "their", "theirs",
+    "themselves", "am", "are", "was", "were", "be", "been", "being", "have",
+    "has", "had", "having", "do", "does", "did", "doing", "would", "could",
+}
+
+
+def is_acoustic_echo_of_assistant(user_text: str, assistant_text: str) -> bool:
+    """
+    Detect whether transcribed user speech is an acoustic echo of Kairo's own
+    recently spoken TTS audio leaking into the microphone.
+    Applies 3 guard checks:
+    1. Substring match for normalized string length >= 8.
+    2. Content-word overlap >= 0.60 across >= 2 content words (excluding common stop words).
+    3. Any consecutive 3-gram (3-word sequence) from user tokens matching assistant text.
+    """
+    if not user_text or not assistant_text:
+        return False
+
+    norm_user = re.sub(r"[^\w\s]", "", user_text.lower()).strip()
+    norm_asst = re.sub(r"[^\w\s]", "", assistant_text.lower()).strip()
+
+    if not norm_user or not norm_asst:
+        return False
+
+    # 1. Substring match check (handles full phrases or exact sentence fragments >= 8 chars)
+    if len(norm_user) >= 8 and norm_user in norm_asst:
+        return True
+
+    user_tokens = norm_user.split()
+    asst_tokens = norm_asst.split()
+
+    if not user_tokens or not asst_tokens:
+        return False
+
+    # 2. Filter stop words and compute content-word overlap (requires overlap >= 0.60 across >= 2 words)
+    user_content_words = [w for w in user_tokens if w not in STOP_WORDS]
+    asst_content_words = set(w for w in asst_tokens if w not in STOP_WORDS)
+
+    if len(user_content_words) >= 2:
+        overlap = sum(1 for w in user_content_words if w in asst_content_words) / len(user_content_words)
+        if overlap >= 0.60:
+            return True
+
+    # 3. Check if any consecutive 3-gram from user tokens exists in normalized assistant text
+    if len(user_tokens) >= 3:
+        for i in range(len(user_tokens) - 2):
+            trigram = " ".join(user_tokens[i : i + 3])
+            if trigram in norm_asst:
+                return True
+
+    return False
 
 
 class ConnectionManager:
@@ -193,54 +292,70 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
     Modality mirroring:
     - is_voice=True  → broadcast transcript + trigger TTS + start barge-in monitor.
     - is_voice=False → broadcast transcript only, no TTS (text in → text out).
+    Guaranteed crash recovery: always resets state to IDLE on unhandled exceptions.
     """
     clean_text = text.strip()
     if not clean_text:
         return
 
-    await manager.broadcast_transcript(role="user", text=clean_text)
-
-    # 1. Fast-Path Deterministic Intent Router for Imperative OS Actions
-    fast_tool = parse_imperative_os_command(clean_text)
-    if fast_tool:
-        tool_name = fast_tool["tool"]
-        args = fast_tool["args"]
-        handler = DIRECT_TOOL_REGISTRY.get(tool_name)
-        if handler:
-            logger.info(f"Fast-path OS command matched: '{clean_text}' -> {tool_name}({args})")
-            try:
-                tool_result = await asyncio.to_thread(handler, **args)
-                status = tool_result.get("status", "success")
-                detail = tool_result.get("message", "Done.")
-            except Exception as e:
-                status = "error"
-                detail = str(e)
-
-            await manager.broadcast_tool_execution(tool=tool_name, status=status, detail=detail)
-            await manager.broadcast_transcript(role="assistant", text=detail)
-
-            if is_voice:
-                def on_start() -> None:
-                    manager.set_state_threadsafe("SPEAKING")
-                    if manager._loop and manager._loop.is_running():
-                        asyncio.run_coroutine_threadsafe(
-                            _start_barge_in_monitor_async(), manager._loop
-                        )
-
-                def on_complete() -> None:
-                    stt_recorder.stop_barge_in_monitor()
-                    if manager.current_state == "SPEAKING":
-                        manager.set_state_threadsafe("IDLE")
-
-                tts_worker.speak(detail, on_start=on_start, on_complete=on_complete)
-            else:
-                await manager.set_state("IDLE")
-            return
-
-    # 2. General Intent & Flexible Query Processing via Groq LLM Brain
-    await manager.set_state("THINKING")
-
     try:
+        # 1. Fast-Path Deterministic Intent Router for Imperative OS Actions
+        # Evaluated first: legitimate user OS commands must NEVER be discarded as echo!
+        fast_tool = parse_imperative_os_command(clean_text)
+        if fast_tool:
+            await manager.broadcast_transcript(role="user", text=clean_text)
+            tool_name = fast_tool["tool"]
+            args = fast_tool["args"]
+            handler = DIRECT_TOOL_REGISTRY.get(tool_name)
+            if handler:
+                logger.info(f"Fast-path OS command matched: '{clean_text}' -> {tool_name}({args})")
+                try:
+                    tool_result = await asyncio.to_thread(handler, **args)
+                    status = tool_result.get("status", "success")
+                    detail = tool_result.get("message", "Done.")
+                except Exception as e:
+                    status = "error"
+                    detail = str(e)
+
+                await manager.broadcast_tool_execution(tool=tool_name, status=status, detail=detail)
+                await manager.broadcast_transcript(role="assistant", text=detail)
+
+                if is_voice:
+                    last_assistant_speech["text"] = detail
+                    last_assistant_speech["timestamp"] = time.monotonic()
+
+                    def on_start() -> None:
+                        manager.set_state_threadsafe("SPEAKING")
+                        if manager._loop and manager._loop.is_running():
+                            asyncio.run_coroutine_threadsafe(
+                                _start_barge_in_monitor_async(), manager._loop
+                            )
+
+                    def on_complete() -> None:
+                        stt_recorder.stop_barge_in_monitor()
+                        if manager.current_state == "SPEAKING":
+                            manager.set_state_threadsafe("IDLE")
+
+                    tts_worker.speak(detail, on_start=on_start, on_complete=on_complete)
+                else:
+                    await manager.set_state("IDLE")
+                return
+
+        # 2. Lexical Echo Cancellation Guard for LLM queries: filter acoustic speaker feedback within 30s
+        now = time.monotonic()
+        if is_voice and (now - last_assistant_speech["timestamp"] <= 30.0):
+            if is_acoustic_echo_of_assistant(clean_text, last_assistant_speech["text"]):
+                logger.warning(
+                    f"Discarded acoustic speaker echo matching assistant's own utterance: '{clean_text}'"
+                )
+                await manager.set_state("IDLE")
+                return
+
+        await manager.broadcast_transcript(role="user", text=clean_text)
+
+        # 3. General Intent & Flexible Query Processing via Groq LLM Brain
+        await manager.set_state("THINKING")
+
         result: LLMResult = await asyncio.to_thread(
             groq_brain.process_message,
             clean_text,
@@ -257,6 +372,9 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
         await manager.broadcast_transcript(role="assistant", text=result.text)
 
         if is_voice:
+            last_assistant_speech["text"] = result.text
+            last_assistant_speech["timestamp"] = time.monotonic()
+
             # Voice in → Voice out: trigger TTS and start barge-in after speech begins
             def on_start() -> None:
                 manager.set_state_threadsafe("SPEAKING")
@@ -277,7 +395,7 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
             await manager.set_state("IDLE")
 
     except Exception as e:
-        logger.error(f"Error handling command '{clean_text}': {e}")
+        logger.error(f"Error in handle_user_command: {e}", exc_info=True)
         await manager.broadcast_transcript(role="assistant", text=f"System error: {e}")
         await manager.set_state("IDLE")
 
@@ -291,6 +409,7 @@ async def _start_barge_in_monitor_async() -> None:
         await manager.set_state("LISTENING")
 
     async def _handle_vad_auto_stop() -> None:
+        await manager.set_state("THINKING")
         text = await asyncio.to_thread(stt_recorder.stop_and_transcribe)
         if text:
             await handle_user_command(text, is_voice=True)
@@ -435,6 +554,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             if msg_type == "START_LISTENING":
                 async def _vad_auto_stop_cb() -> None:
+                    await manager.set_state("THINKING")
                     text = await asyncio.to_thread(stt_recorder.stop_and_transcribe)
                     if text:
                         await handle_user_command(text, is_voice=True)
@@ -459,11 +579,17 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await manager.set_state("IDLE")
 
             elif msg_type == "TEXT_COMMAND":
+                if stt_recorder.is_recording:
+                    stt_recorder.stop_barge_in_monitor()
+                    await asyncio.to_thread(stt_recorder.stop_and_transcribe)
                 text = payload.get("text", "").strip()
                 if text:
                     await handle_user_command(text, is_voice=False)
 
             elif msg_type == "DIRECT_TOOL":
+                if stt_recorder.is_recording:
+                    stt_recorder.stop_barge_in_monitor()
+                    await asyncio.to_thread(stt_recorder.stop_and_transcribe)
                 # Bypass LLM — execute OS tool directly for instant hardware control
                 tool_name = payload.get("tool", "")
                 args = payload.get("args", {})

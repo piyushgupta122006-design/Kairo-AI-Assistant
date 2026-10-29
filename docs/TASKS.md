@@ -22,4 +22,10 @@
 ## Post-Release Enhancements & Multimodal Upgrades
 - [x] **Task 5.1:** Surgical bug fixes to OS control (`lock_screen` default, screenshot path feedback) and `tts.py` COM thread worker initialization.
 - [x] **Task 5.2:** Dynamic multimodal interaction, energy-based VAD (auto-stop), barge-in interruption with acoustic echo guard, native SAPI SpVoice TTS, and direct OS tool dispatching.
-- [x] **Task 5.3:** Barge-In calibration (450 RMS / 2 frames) and deterministic fast-path intent router for English/Hinglish OS actions with 0ms LLM latency. 
+- [x] **Task 5.3:** Barge-In calibration (450 RMS / 2 frames) and deterministic fast-path intent router for English/Hinglish OS actions with 0ms LLM latency.
+- [x] **Task 5.4:** Production DSP audio pipeline (NumPy FFT 85Hz-3400Hz vocal bandpass, adaptive noise floor tracking, dynamic speaker bleed calibration), Whisper hallucination filter, and negation-safe app launch fast path.
+- [x] **Task 5.5:** Audio chunk squeeze to 1D (`np.squeeze(chunk)`) in `compute_voice_band_ratio()` and CFFI callback exception guard in `server/core/stt.py`.
+- [x] **Task 5.6:** Acoustic self-conversation loop prevention (zero pre-roll poisoning during `BARGE_IN_MONITOR`, 220ms room reverb drain, empty buffer on barge-in, calibrated thresholds: 800ms grace window / 1500.0 RMS min / 5 frames, and stop-word-safe lexical echo cancellation guard in `server/main.py`).
+- [x] **Task 5.7:** VAD sensitivity calibration (RMS 180.0, voice ratio 0.52) and inactivity safety timeout (6.0s initial silence auto-close to IDLE) in `server/config.py` and `server/core/stt.py`.
+- [x] **Task 5.8:** Runtime stability & event loop recovery (added `import time` & top-level crash recovery in `handle_user_command`, immediate `THINKING` state on VAD auto-stop, atomic buffer extraction in `stop_and_transcribe`, and unhandled async callback exception logger).
+- [x] **Task 5.9:** UX & audio pipeline optimizations (re-ordered fast-path intent router before lexical echo guard, expanded screenshot regex for "ek screenshot", added 7.0s max recording ceiling, and clean spoken screenshot feedback). 

@@ -3,7 +3,7 @@ import logging
 import threading
 import time
 from collections import deque
-from typing import Callable, Optional
+from typing import Any, Callable, List, Optional
 import wave
 
 from groq import Groq
@@ -17,15 +17,52 @@ logger = logging.getLogger("kairo.stt")
 _PREROLL_FRAMES = 13
 _CHUNK_SAMPLES = 512
 
+# Blacklist of known Groq Whisper silence / background noise hallucinations
+WHISPER_HALLUCINATIONS = {
+    "thank you",
+    "thank you.",
+    "thanks for watching.",
+    "thank you for watching.",
+    "you",
+    "bye.",
+    ".",
+    "...",
+    "subtitles by the amara.org community",
+}
+
+
+def compute_voice_band_ratio(chunk: np.ndarray, sample_rate: int = 16000) -> float:
+    """
+    Calculate the ratio of spectral energy in the human voice band (85Hz - 3400Hz)
+    versus total spectral energy using Real FFT (np.fft.rfft).
+    Rejects low-frequency fan/AC rumble (<80Hz) and high-frequency clicks/clatter (>3500Hz).
+    Automatically squeezes input chunks to ensure 1D shape compatibility.
+    """
+    chunk_1d = np.squeeze(chunk).astype(np.float32)
+    if chunk_1d.ndim != 1 or len(chunk_1d) == 0:
+        return 0.0
+
+    fft_vals = np.fft.rfft(chunk_1d)
+    psd = np.abs(fft_vals) ** 2
+    total_energy = float(np.sum(psd))
+    if total_energy < 1e-6:
+        return 0.0
+    freqs = np.fft.rfftfreq(len(chunk_1d), d=1.0 / sample_rate)
+    vocal_mask = (freqs >= 85.0) & (freqs <= 3400.0)
+    vocal_energy = float(np.sum(psd[vocal_mask]))
+    return float(vocal_energy / total_energy)
+
 
 class STTRecorder:
     """
-    Microphone audio recorder and speech-to-text transcriber.
+    Microphone audio recorder and speech-to-text transcriber with 2-stage DSP:
     Features:
-    - Energy-based Voice Activity Detection (VAD) with auto-stop on silence.
-    - Pre-roll ring buffer to capture first syllables before voice detection.
-    - Barge-in monitor mode with acoustic echo guard (grace window).
-    - Groq Whisper transcription.
+    - 2-stage DSP Voice Activity Detection (RMS threshold + FFT 85Hz-3400Hz vocal band ratio).
+    - Adaptive ambient noise floor tracking (EMA during silence).
+    - 2-frame consecutive speech qualification before starting capture.
+    - Pre-roll ring buffer (400ms) to preserve first syllables.
+    - Dynamic laptop speaker-bleed calibration in BARGE_IN_MONITOR mode.
+    - Whisper hallucination filtering for clean silent drops.
     Bypasses PyAudio for Python 3.14 compatibility via sounddevice.
     """
 
@@ -42,13 +79,18 @@ class STTRecorder:
         # Mode: "OFF" | "LISTENING" | "BARGE_IN_MONITOR"
         self._mode: str = "OFF"
 
-        # VAD state
+        # DSP VAD state
+        self._noise_floor: float = 30.0
+        self._vad_consecutive_speech_frames: int = 0
         self._speech_detected: bool = False
         self._last_speech_time: float = 0.0
+        self._recording_start_time: float = 0.0
 
-        # Barge-in state
+        # Dynamic Barge-In & Speaker Bleed Calibration state
         self._barge_in_start_time: float = 0.0
         self._barge_in_frame_count: int = 0
+        self._speaker_bleed_rms: float = 0.0
+        self._barge_in_drain_until: float = 0.0
 
         # Asyncio loop reference for threadsafe callbacks
         self._loop = None
@@ -57,88 +99,153 @@ class STTRecorder:
         self._on_auto_stop: Optional[Callable] = None
         self._on_barge_in: Optional[Callable] = None
 
+    def _dispatch_async_callback(self, callback: Optional[Callable], name: str = "callback") -> None:
+        """Dispatch coroutine callback to the asyncio event loop and log any unhandled exceptions."""
+        if not callback or not self._loop or not self._loop.is_running():
+            return
+        import asyncio
+
+        future = asyncio.run_coroutine_threadsafe(callback(), self._loop)
+
+        def _on_future_done(fut: Any) -> None:
+            try:
+                exc = fut.exception()
+                if exc:
+                    logger.error(f"Unhandled exception in STT {name} callback: {exc}", exc_info=exc)
+            except Exception as err:
+                logger.error(f"Error checking future in STT {name}: {err}", exc_info=True)
+
+        future.add_done_callback(_on_future_done)
+
     # ------------------------------------------------------------------
     # Internal audio callback — runs on sounddevice C-thread
     # ------------------------------------------------------------------
 
     def _audio_callback(self, indata: np.ndarray, frames: int, time_info: dict, status: int) -> None:
-        if status:
-            logger.warning(f"Audio stream status flag: {status}")
+        try:
+            if status:
+                logger.warning(f"Audio stream status flag: {status}")
 
-        chunk = indata.copy()
-        rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            chunk = indata.copy()
+            rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            voice_ratio = compute_voice_band_ratio(chunk, self.sample_rate)
 
-        with self._lock:
-            mode = self._mode
+            with self._lock:
+                mode = self._mode
 
-            if mode == "OFF":
+                if mode == "OFF":
+                    return
+
+                # Only maintain pre-roll ring buffer during non-barge-in monitoring
+                # to prevent capturing Kairo's own speaker output
+                if mode != "BARGE_IN_MONITOR":
+                    self._preroll.append(chunk)
+
+                if mode == "LISTENING":
+                    self._handle_vad(chunk, rms, voice_ratio)
+
+                elif mode == "BARGE_IN_MONITOR":
+                    self._handle_barge_in(rms, voice_ratio)
+        except Exception as err:
+            logger.error(f"Error in audio callback: {err}")
+
+    def _handle_vad(self, chunk: np.ndarray, rms: float, voice_ratio: float) -> None:
+        """Called with _lock held."""
+        # Acoustic drain window: drop lingering speaker echo immediately post-barge-in
+        if time.monotonic() < self._barge_in_drain_until:
+            return
+
+        silence_secs = settings.VAD_SILENCE_SECONDS
+        rms_threshold = max(settings.VAD_RMS_THRESHOLD, self._noise_floor * 3.0)
+        is_voice_candidate = (rms >= rms_threshold) and (voice_ratio >= settings.VAD_VOICE_RATIO_THRESHOLD)
+
+        if not self._speech_detected:
+            # Check initial silence timeout (user started listening but spoke nothing)
+            if (time.monotonic() - self._recording_start_time) >= settings.VAD_MAX_INITIAL_SILENCE_SECONDS:
+                logger.info("VAD: No speech detected within initial silence timeout -> auto-closing.")
+                self._mode = "OFF"
+                self._dispatch_async_callback(self._on_auto_stop, "initial_silence_auto_stop")
                 return
 
-            # Always maintain pre-roll ring buffer
-            self._preroll.append(chunk)
-
-            if mode == "LISTENING":
-                self._handle_vad(chunk, rms)
-
-            elif mode == "BARGE_IN_MONITOR":
-                self._handle_barge_in(rms)
-
-    def _handle_vad(self, chunk: np.ndarray, rms: float) -> None:
-        """Called with _lock held."""
-        threshold = settings.VAD_RMS_THRESHOLD
-        silence_secs = settings.VAD_SILENCE_SECONDS
-
-        if rms >= threshold:
-            if not self._speech_detected:
-                # First speech frame — prepend pre-roll to buffer
-                self._speech_detected = True
-                preroll_frames = list(self._preroll)
-                self._buffer = preroll_frames + [chunk]
-                logger.debug(f"VAD: speech detected (RMS={rms:.1f}), prepended {len(preroll_frames)} pre-roll frames.")
+            if is_voice_candidate:
+                self._vad_consecutive_speech_frames += 1
+                if self._vad_consecutive_speech_frames >= 2:
+                    # 2 consecutive vocal frames detected — open speech capture
+                    self._speech_detected = True
+                    preroll_frames = list(self._preroll)
+                    self._buffer = preroll_frames
+                    self._last_speech_time = time.monotonic()
+                    logger.debug(
+                        f"VAD: speech detected (RMS={rms:.1f}, ratio={voice_ratio:.2f}, noise_floor={self._noise_floor:.1f}), "
+                        f"prepended {len(preroll_frames)} pre-roll frames."
+                    )
             else:
-                self._buffer.append(chunk)
-            self._last_speech_time = time.monotonic()
+                self._vad_consecutive_speech_frames = 0
+                # Exponential moving average tracking of ambient noise floor during silence
+                self._noise_floor = 0.95 * self._noise_floor + 0.05 * rms
+                self._noise_floor = float(np.clip(self._noise_floor, 15.0, 250.0))
         else:
-            if self._speech_detected:
-                self._buffer.append(chunk)
-                silence_elapsed = time.monotonic() - self._last_speech_time
-                if silence_elapsed >= silence_secs:
-                    # Silence threshold crossed — fire auto-stop
-                    logger.info(f"VAD: {silence_elapsed:.2f}s silence after speech → auto-stop.")
-                    self._mode = "OFF"
-                    callback = self._on_auto_stop
-                    if callback and self._loop:
-                        import asyncio
-                        asyncio.run_coroutine_threadsafe(callback(), self._loop)
+            # Active speech capture in progress
+            self._buffer.append(chunk)
+            now = time.monotonic()
+            if rms >= settings.VAD_RMS_THRESHOLD:
+                self._last_speech_time = now
 
-    def _handle_barge_in(self, rms: float) -> None:
+            silence_elapsed = now - self._last_speech_time
+            total_elapsed = now - self._recording_start_time
+
+            if silence_elapsed >= silence_secs:
+                logger.info(f"VAD: {silence_elapsed:.2f}s silence after speech → auto-stop.")
+                self._mode = "OFF"
+                self._dispatch_async_callback(self._on_auto_stop, "vad_auto_stop")
+            elif total_elapsed >= settings.VAD_MAX_RECORDING_SECONDS:
+                logger.info(
+                    f"VAD: Max recording ceiling ({total_elapsed:.2f}s >= {settings.VAD_MAX_RECORDING_SECONDS}s) reached → auto-stop."
+                )
+                self._mode = "OFF"
+                self._dispatch_async_callback(self._on_auto_stop, "vad_max_recording_auto_stop")
+
+    def _handle_barge_in(self, rms: float, voice_ratio: float) -> None:
         """Called with _lock held."""
         grace_ms = settings.BARGE_IN_GRACE_MS
-        threshold = settings.BARGE_IN_RMS_THRESHOLD
         frames_required = settings.BARGE_IN_FRAMES_REQUIRED
 
         elapsed_ms = (time.monotonic() - self._barge_in_start_time) * 1000
         if elapsed_ms < grace_ms:
-            # Still in grace window — ignore audio to prevent self-barge-in
+            # First grace window (800ms): calibrate peak laptop speaker bleed
+            if rms > self._speaker_bleed_rms:
+                self._speaker_bleed_rms = rms
             return
 
-        if rms >= threshold:
-            self._barge_in_frame_count += 1
-            logger.debug(f"Barge-in candidate: RMS={rms:.1f}, count={self._barge_in_frame_count}")
-            if self._barge_in_frame_count >= frames_required:
-                logger.info("Barge-in detected! Switching to LISTENING mode.")
-                # Transition: switch to LISTENING, reset buffer, prepend pre-roll
-                self._mode = "LISTENING"
-                preroll_frames = list(self._preroll)
-                self._buffer = preroll_frames
-                self._speech_detected = True
-                self._last_speech_time = time.monotonic()
-                self._barge_in_frame_count = 0
+        # After grace window: keep updating speaker bleed with exponential decay when not in candidate frame
+        if self._barge_in_frame_count == 0:
+            self._speaker_bleed_rms = max(self._speaker_bleed_rms * 0.995, rms)
 
-                callback = self._on_barge_in
-                if callback and self._loop:
-                    import asyncio
-                    asyncio.run_coroutine_threadsafe(callback(), self._loop)
+        # After grace window: require signal above speaker bleed + vocal band ratio
+        barge_threshold = max(settings.BARGE_IN_RMS_MIN, self._speaker_bleed_rms * 1.75)
+        is_barge_in = (rms >= barge_threshold) and (voice_ratio >= settings.BARGE_IN_VOICE_RATIO_THRESHOLD)
+
+        if is_barge_in:
+            self._barge_in_frame_count += 1
+            logger.debug(
+                f"Barge-in candidate: RMS={rms:.1f} (thresh={barge_threshold:.1f}), "
+                f"ratio={voice_ratio:.2f}, count={self._barge_in_frame_count}"
+            )
+            if self._barge_in_frame_count >= frames_required:
+                logger.info(
+                    f"Barge-in detected! RMS={rms:.1f} (bleed={self._speaker_bleed_rms:.1f}, "
+                    f"ratio={voice_ratio:.2f}) → Switching to LISTENING mode."
+                )
+                self._mode = "LISTENING"
+                self._buffer = []  # NEVER prepend pre-roll on barge-in, as it contains Kairo's TTS audio!
+                self._speech_detected = False
+                self._vad_consecutive_speech_frames = 0
+                self._recording_start_time = time.monotonic()
+                self._barge_in_drain_until = time.monotonic() + 0.22  # 220ms drain window
+                self._barge_in_frame_count = 0
+                self._speaker_bleed_rms = 0.0
+
+                self._dispatch_async_callback(self._on_barge_in, "barge_in")
         else:
             self._barge_in_frame_count = 0
 
@@ -162,7 +269,10 @@ class STTRecorder:
             self._buffer.clear()
             self._preroll.clear()
             self._speech_detected = False
+            self._vad_consecutive_speech_frames = 0
             self._last_speech_time = 0.0
+            self._recording_start_time = time.monotonic()
+            self._barge_in_drain_until = 0.0
             self._on_auto_stop = on_auto_stop
             self._mode = "LISTENING"
 
@@ -175,7 +285,7 @@ class STTRecorder:
                 callback=self._audio_callback,
             )
             self._stream.start()
-            logger.info("Microphone recording started (VAD active).")
+            logger.info("Microphone recording started (2-stage DSP VAD active).")
             return True
         except Exception as e:
             logger.error(f"Failed to start audio input stream: {e}")
@@ -191,7 +301,7 @@ class STTRecorder:
     ) -> None:
         """
         Switch to BARGE_IN_MONITOR mode. Listens for user speech while assistant is speaking.
-        Applies 600ms grace window to prevent self-barge-in from speaker output.
+        Calibrates speaker bleed during first 500ms before monitoring.
         """
         import sounddevice as sd
 
@@ -200,14 +310,15 @@ class STTRecorder:
             self._on_auto_stop = on_auto_stop
             self._barge_in_start_time = time.monotonic()
             self._barge_in_frame_count = 0
+            self._speaker_bleed_rms = 0.0
+            self._barge_in_drain_until = 0.0
             self._preroll.clear()
+            self._buffer.clear()
 
             if self._mode == "OFF":
-                # Need to start stream
                 start_stream = True
                 self._mode = "BARGE_IN_MONITOR"
             else:
-                # Stream already running — just switch mode
                 start_stream = False
                 self._mode = "BARGE_IN_MONITOR"
 
@@ -246,18 +357,18 @@ class STTRecorder:
 
     def stop_and_transcribe(self) -> Optional[str]:
         """
-        Stop recording, package buffer into 16-bit WAV, and transcribe via Groq.
+        Stop recording, atomically extract buffer into 16-bit WAV, and transcribe via Groq.
         Synchronous — wrap in asyncio.to_thread when called from async loop.
         """
         with self._lock:
-            if self._mode not in ("LISTENING", "BARGE_IN_MONITOR"):
-                # Also handle case where VAD auto-stopped (mode = "OFF" but buffer has data)
-                if not self._buffer:
-                    return None
+            frames = list(self._buffer)
+            self._buffer.clear()
             self._mode = "OFF"
 
         self._close_stream()
-        return self._finalize_and_transcribe()
+        if not frames:
+            return None
+        return self._finalize_and_transcribe(frames)
 
     def _close_stream(self) -> None:
         if self._stream:
@@ -269,13 +380,11 @@ class STTRecorder:
             finally:
                 self._stream = None
 
-    def _finalize_and_transcribe(self) -> Optional[str]:
-        with self._lock:
-            if not self._buffer:
-                logger.info("No audio frames were captured.")
-                return None
-            recorded_audio = np.concatenate(self._buffer, axis=0)
-            self._buffer.clear()
+    def _finalize_and_transcribe(self, frames: List[np.ndarray]) -> Optional[str]:
+        if not frames:
+            logger.info("No audio frames were captured.")
+            return None
+        recorded_audio = np.concatenate(frames, axis=0)
 
         duration = len(recorded_audio) / self.sample_rate
         logger.info(f"Captured {duration:.2f}s of audio for transcription.")
@@ -305,9 +414,16 @@ class STTRecorder:
                 language="en",
                 temperature=0.0,
             )
-            text = transcription.text.strip() if transcription.text else ""
-            logger.info(f"Groq STT transcription: '{text}'")
-            return text if text else None
+            raw_text = transcription.text.strip() if transcription.text else ""
+            clean_check = raw_text.lower().strip()
+
+            # Filter Whisper silence/noise hallucinations
+            if len(clean_check) < 2 or clean_check in WHISPER_HALLUCINATIONS:
+                logger.info(f"Filtered Whisper hallucination/silence artifact: '{raw_text}'")
+                return None
+
+            logger.info(f"Groq STT transcription: '{raw_text}'")
+            return raw_text if raw_text else None
         except Exception as e:
             logger.error(f"Groq STT transcription error: {e}")
             return None

@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 4 (All Phases Completed & Dynamic Multimodal Interaction Verified)
-- **Last Completed Task:** Dynamic Multimodal Interaction, VAD, Barge-in, Native SAPI TTS, & Direct OS Tools
+- **Last Completed Task:** Task 5.9: UX & Audio Pipeline Optimizations
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -63,6 +63,68 @@
   - `server/core/stt.py`: Updated `stop_barge_in_monitor()` to only close the audio stream if still in `BARGE_IN_MONITOR` mode; if triggered into `LISTENING`, the audio stream and pre-roll buffers remain active without clipping or dropping user utterances.
   - `server/main.py`: Built `parse_imperative_os_command()` deterministic fast-path intent router supporting English and Hindi/Hinglish imperative actions (Screen Lock, Screenshot, Mute/Unmute toggle, Volume Set) with 0ms LLM latency, while protecting informational queries ("where are screenshots saved?", "how does screen lock work?") to route cleanly to Groq LLM. Updated `on_complete` callback to prevent overwriting `LISTENING` state during barge-in interruptions. Added `set_volume` to `DIRECT_TOOL_REGISTRY`.
   - Verification: `server/test_multimodal_vad.py` passed all 5 test suites; `npm --prefix client run build` compiled with 0 errors.
+
+- **2026-10-28:** Production-Grade DSP Audio Pipeline & Intent Router Upgrade:
+  - `server/core/stt.py` & `server/config.py`:
+    - Replaced raw RMS thresholding with a 2-stage DSP Voice Activity Detector using NumPy Real FFT (`np.fft.rfft`). Computed vocal band energy ratio (85Hz–3400Hz) requiring $\ge 0.60$ ratio to reject low-frequency fan/AC rumble (<80Hz) and high-frequency clicks/clatter (>3500Hz).
+    - Added adaptive ambient noise floor tracking (`0.95 * floor + 0.05 * rms`, clamped 15.0–250.0). Required signal $\ge \max(350.0, \text{floor} \times 3.0)$ and ratio $\ge 0.60$ for 2 consecutive frames before triggering speech capture.
+    - Dynamic laptop speaker-bleed calibration in `BARGE_IN_MONITOR`: Measures peak speaker bleed during first 500ms grace window, requiring $\ge \max(650.0, \text{bleed} \times 1.75)$ and vocal ratio $\ge 0.65$ across 4 frames (~128ms) to interrupt TTS.
+    - Whisper hallucination blacklist filter: Drops phantom noise transcriptions (*"thank you"*, *"thanks for watching."*, etc.) or inputs $< 2$ characters.
+  - `server/main.py`:
+    - Added top-level strict Negation Guard in `parse_imperative_os_command()` (`don't`, `not`, `never`, `mat`, `nahi`, `na`, `stop`) to prevent negated phrases from executing OS actions.
+    - Added fast-path app launch supporting English and Hinglish commands (*"open chrome"*, *"notepad kholo"*, *"launch vs code"*, *"calculator chalu karo"*), routing to `launch_app` in `DIRECT_TOOL_REGISTRY`.
+    - Added active mic recording cleanup on incoming WebSocket `TEXT_COMMAND` and `DIRECT_TOOL` messages.
+  - `server/core/stt.py` (Audio Shape Squeeze & CFFI Exception Guard):
+    - Added `np.squeeze(chunk).astype(np.float32)` at the beginning of `compute_voice_band_ratio()` to handle 2D `(512, 1)` sounddevice frames cleanly, preventing CFFI IndexError during live capture.
+    - Wrapped `_audio_callback()` in a `try...except Exception as err:` block to safeguard against raw CFFI crashes.
+  - Verification: `server/test_multimodal_vad.py` passed all 6 test suites including 1D and 2D sounddevice array shape compatibility tests; `npm --prefix client run build` compiled 0 errors.
+
+- **2026-10-28:** Task 5.6: Acoustic Self-Conversation Loop Prevention & Lexical Echo Cancellation:
+  - `server/config.py`: Calibrated barge-in constants (`BARGE_IN_GRACE_MS=800`, `BARGE_IN_RMS_MIN=1500.0`, `BARGE_IN_RMS_THRESHOLD=1500.0`, `BARGE_IN_FRAMES_REQUIRED=5`) to prevent false barge-in triggers from speaker output.
+  - `server/core/stt.py`:
+    - Zero Pre-Roll Poisoning: Prevented microphone audio frames from appending to `_preroll` while in `BARGE_IN_MONITOR` mode, preventing assistant TTS playback from contaminating the user speech buffer.
+    - Post-Barge-In Acoustic Drain: In `_handle_barge_in()`, set `_buffer = []` (never prepending `_preroll` on barge-in) and initiated a 220ms reverb drain window (`_barge_in_drain_until = time.monotonic() + 0.22`), dropping lingering room reverb before opening speech capture.
+    - Continuous Speaker Bleed Tracking: Maintained `_speaker_bleed_rms` decay tracking during `BARGE_IN_MONITOR`.
+  - `server/main.py`:
+    - Tracked `last_assistant_speech` dictionary with text and timestamp upon every TTS invocation.
+    - Implemented stop-word-safe `is_acoustic_echo_of_assistant()` applying three layers:
+      1. Substring match for normalized string length $\ge 8$.
+      2. Content-word overlap $\ge 0.60$ across $\ge 2$ words after filtering common English `STOP_WORDS` (protecting legitimate short commands like *"What is the time?"* and *"Set volume to 50"* from false-positive discard).
+      3. Verbatim 3-gram matching against normalized assistant text.
+    - In `handle_user_command()`, discarded voice transcripts matching recent assistant speech within 30 seconds and reset state to `IDLE` without invoking Groq LLM or triggering speech synthesis loops.
+  - Verification: `server/test_multimodal_vad.py` passed all 7 test suites; `npm --prefix client run build` compiled 0 errors.
+
+- **2026-10-28:** Task 5.7: VAD Sensitivity Calibration & Inactivity Silence Timeout:
+  - `server/config.py`:
+    - Adjusted `VAD_RMS_THRESHOLD` default from `350.0` to `180.0` (matching normal conversational speech levels at 1-2 feet).
+    - Adjusted `VAD_VOICE_RATIO_THRESHOLD` default from `0.60` to `0.52` (accommodating natural vocal variations).
+    - Added `VAD_MAX_INITIAL_SILENCE_SECONDS: float = 6.0` safety timeout to prevent indefinite LISTENING hangs when no speech is detected.
+  - `server/core/stt.py`:
+    - Added `self._recording_start_time` tracking in `__init__()`, initialized in `start_recording()` and on barge-in transitions.
+    - In `_handle_vad()`, added timeout check before speech detection: if elapsed recording time $\ge$ `VAD_MAX_INITIAL_SILENCE_SECONDS`, sets `_mode = "OFF"` and dispatches `_on_auto_stop` callback so server cleanly returns to `IDLE`.
+    - In `stop_and_transcribe()`, ensured `_close_stream()` is always invoked cleanly even when `_buffer` is empty.
+  - Verification: `server/test_multimodal_vad.py` passed all 7 suites (including VAD constants and 6.0s timeout assertion); `npm --prefix client run build` compiled with 0 errors.
+
+- **2026-10-29:** Task 5.8: Runtime Stability & Event Loop Recovery:
+  - `server/main.py`:
+    - Added missing `import time` import, resolving `NameError: name 'time' is not defined` on line 300 during voice interaction echo checks.
+    - Wrapped entire `handle_user_command()` pipeline in top-level `try...except Exception as e:` block logging full tracebacks via `logger.error(..., exc_info=True)` and guaranteeing UI state resets to `IDLE` on unexpected runtime errors.
+    - Added immediate `await manager.set_state("THINKING")` in `_vad_auto_stop_cb()` and `_handle_vad_auto_stop()` before calling `stop_and_transcribe`, providing snappy UI feedback while Whisper inference is executing.
+  - `server/core/stt.py`:
+    - Implemented atomic buffer extraction in `stop_and_transcribe()`: copies and clears `self._buffer` under `self._lock` before invoking `_close_stream()`, passing `frames` directly to `_finalize_and_transcribe(frames)`. This prevents concurrent `STOP_LISTENING` clicks from racing with VAD silence auto-stops.
+    - Added `_dispatch_async_callback(callback, name)` with a `future.add_done_callback` logger surfacing unhandled exceptions in background asyncio coroutines.
+  - Verification: `server/test_multimodal_vad.py` passed all 7 suites (including atomic extraction & crash recovery checks); `npm --prefix client run build` compiled 0 errors.
+
+- **2026-10-29:** Task 5.9: UX & Audio Pipeline Optimizations:
+  - `server/main.py`:
+    - Re-ordered `parse_imperative_os_command()` evaluation before the lexical echo guard in `handle_user_command()`. This ensures imperative hardware actions (volume, mute, lock, screenshot, app launch) are never blocked by lexical echo checks, while preserving echo cancellation for conversational LLM queries.
+    - Expanded screenshot regex in `parse_imperative_os_command()` to match standalone `"screenshot"`, `"ek screenshot"`, and `"ek screenshot lo"`.
+  - `server/config.py` & `server/core/stt.py`:
+    - Added `VAD_MAX_RECORDING_SECONDS = 7.0` in `server/config.py`.
+    - In `STTRecorder._handle_vad()`, added a 7.0s recording ceiling check while speech is detected (`total_elapsed >= settings.VAD_MAX_RECORDING_SECONDS`) to auto-stop recording and prevent ambient room noise from dragging audio capture out.
+  - `server/tools/os_control.py`:
+    - Updated `take_screenshot()` to return `"message": "Screenshot captured successfully."` alongside `"path"` and `"filepath"`, ensuring SAPI TTS speaks a clean feedback sentence instead of reading out the entire 150-character filesystem path.
+  - Verification: `server/test_multimodal_vad.py` passed all 7 suites (including regex expansion, 7.0s ceiling, clean screenshot feedback, and fast-path priority assertions); `npm --prefix client run build` compiled 0 errors.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.

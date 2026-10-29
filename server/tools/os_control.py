@@ -199,7 +199,8 @@ def take_screenshot() -> Dict[str, Any]:
             "status": "success",
             "filename": filename,
             "path": str(filepath),
-            "message": f"Screenshot captured and saved to '{filepath}'",
+            "filepath": str(filepath),
+            "message": "Screenshot captured successfully.",
         }
     except Exception as mss_err:
         logger.warning(f"MSS screenshot failed, attempting ImageGrab: {mss_err}")
@@ -213,7 +214,8 @@ def take_screenshot() -> Dict[str, Any]:
             "status": "success",
             "filename": filename,
             "path": str(filepath),
-            "message": f"Screenshot captured and saved to '{filepath}'",
+            "filepath": str(filepath),
+            "message": "Screenshot captured successfully.",
         }
     except Exception as img_err:
         logger.warning(f"ImageGrab failed: {img_err}")
