@@ -44,9 +44,9 @@ class Settings(BaseModel):
     VAD_VOICE_RATIO_THRESHOLD: float = Field(default=float(os.getenv("VAD_VOICE_RATIO_THRESHOLD", "0.52")))
     VAD_MAX_INITIAL_SILENCE_SECONDS: float = Field(default=float(os.getenv("VAD_MAX_INITIAL_SILENCE_SECONDS", "6.0")))
     VAD_MAX_RECORDING_SECONDS: float = Field(default=float(os.getenv("VAD_MAX_RECORDING_SECONDS", "7.0")))
-    BARGE_IN_RMS_MIN: float = Field(default=float(os.getenv("BARGE_IN_RMS_MIN", "1500.0")))
-    BARGE_IN_RMS_THRESHOLD: float = Field(default=float(os.getenv("BARGE_IN_RMS_THRESHOLD", "1500.0")))
-    BARGE_IN_FRAMES_REQUIRED: int = Field(default=int(os.getenv("BARGE_IN_FRAMES_REQUIRED", "5")))
+    BARGE_IN_RMS_MIN: float = Field(default=float(os.getenv("BARGE_IN_RMS_MIN", "650.0")))
+    BARGE_IN_RMS_THRESHOLD: float = Field(default=float(os.getenv("BARGE_IN_RMS_THRESHOLD", "650.0")))
+    BARGE_IN_FRAMES_REQUIRED: int = Field(default=int(os.getenv("BARGE_IN_FRAMES_REQUIRED", "3")))
     BARGE_IN_GRACE_MS: int = Field(default=int(os.getenv("BARGE_IN_GRACE_MS", "800")))
     BARGE_IN_VOICE_RATIO_THRESHOLD: float = Field(default=float(os.getenv("BARGE_IN_VOICE_RATIO_THRESHOLD", "0.65")))
 

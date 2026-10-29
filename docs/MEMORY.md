@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 4 (All Phases Completed & Dynamic Multimodal Interaction Verified)
-- **Last Completed Task:** Task 5.9: UX & Audio Pipeline Optimizations
+- **Last Completed Task:** Task 5.10: Barge-In Sensitivity, Adaptive Ongoing Speech Separation, and LLM Verbosity Guard
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -125,6 +125,22 @@
   - `server/tools/os_control.py`:
     - Updated `take_screenshot()` to return `"message": "Screenshot captured successfully."` alongside `"path"` and `"filepath"`, ensuring SAPI TTS speaks a clean feedback sentence instead of reading out the entire 150-character filesystem path.
   - Verification: `server/test_multimodal_vad.py` passed all 7 suites (including regex expansion, 7.0s ceiling, clean screenshot feedback, and fast-path priority assertions); `npm --prefix client run build` compiled 0 errors.
+
+- **2026-10-29:** Task 5.10: Barge-In Sensitivity, Adaptive Ongoing Speech Separation, and LLM Verbosity Guard:
+  - `server/config.py`:
+    - Lowered `BARGE_IN_RMS_MIN` and `BARGE_IN_RMS_THRESHOLD` from `1500.0` to `650.0`, calibrated for natural voice interruption at conversational distances without shouting.
+    - Reduced `BARGE_IN_FRAMES_REQUIRED` from `5` to `3` frames (~96ms) for immediate responsiveness.
+  - `server/core/stt.py`:
+    - Calibrated speaker bleed multiplier in `_handle_barge_in()` from `1.75` to `1.35`, cleanly rejecting laptop speaker output while allowing natural user speech to interrupt TTS.
+    - Fixed speaker bleed tracking in `_handle_barge_in()`: removed `max(..., rms)` when `_barge_in_frame_count == 0` so that `_speaker_bleed_rms` decays exponentially (`_speaker_bleed_rms * 0.995`) rather than adopting incoming microphone RMS, which previously elevated `barge_threshold` above incoming speech and blocked barge-in from triggering.
+    - Implemented adaptive ongoing speech separation in `_handle_vad()`: frames during active speech capture qualify as speech only if `rms >= max(VAD_RMS_THRESHOLD, noise_floor * 2.5)` and `voice_ratio >= VAD_VOICE_RATIO_THRESHOLD`. Low-level room noise or typing clicks now cleanly advance the 1.2s silence timer rather than extending recordings to the 7.0s ceiling.
+  - `server/core/llm.py`:
+    - Added `CONCISE SPOKEN RESPONSES` constraint to `SYSTEM_PROMPT` restricting direct spoken answers to strictly under 2 concise sentences unless a detailed explanation or list is explicitly requested.
+  - `server/test_multimodal_vad.py`:
+    - Updated barge-in sensitivity assertions (`BARGE_IN_RMS_MIN == 650.0`, `BARGE_IN_FRAMES_REQUIRED == 3`).
+    - Added test for post-grace-window conversational barge-in transitions across 3 consecutive frames with 1.35x speaker bleed rejection.
+    - Added tests for adaptive ongoing speech silence separation verifying that non-vocal audio frames correctly advance the silence counter to auto-stop while valid speech keeps listening active.
+    - Added assertion for `CONCISE SPOKEN RESPONSES` and 2-sentence constraint in `SYSTEM_PROMPT`.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.

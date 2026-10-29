@@ -188,7 +188,10 @@ class STTRecorder:
             # Active speech capture in progress
             self._buffer.append(chunk)
             now = time.monotonic()
-            if rms >= settings.VAD_RMS_THRESHOLD:
+            active_speech_rms_threshold = max(settings.VAD_RMS_THRESHOLD, self._noise_floor * 2.5)
+            is_ongoing_speech = (rms >= active_speech_rms_threshold) and (voice_ratio >= settings.VAD_VOICE_RATIO_THRESHOLD)
+
+            if is_ongoing_speech:
                 self._last_speech_time = now
 
             silence_elapsed = now - self._last_speech_time
@@ -219,10 +222,10 @@ class STTRecorder:
 
         # After grace window: keep updating speaker bleed with exponential decay when not in candidate frame
         if self._barge_in_frame_count == 0:
-            self._speaker_bleed_rms = max(self._speaker_bleed_rms * 0.995, rms)
+            self._speaker_bleed_rms = self._speaker_bleed_rms * 0.995
 
         # After grace window: require signal above speaker bleed + vocal band ratio
-        barge_threshold = max(settings.BARGE_IN_RMS_MIN, self._speaker_bleed_rms * 1.75)
+        barge_threshold = max(settings.BARGE_IN_RMS_MIN, self._speaker_bleed_rms * 1.35)
         is_barge_in = (rms >= barge_threshold) and (voice_ratio >= settings.BARGE_IN_VOICE_RATIO_THRESHOLD)
 
         if is_barge_in:

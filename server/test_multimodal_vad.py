@@ -167,13 +167,54 @@ def test_fft_vocal_bandpass_and_dsp():
     assert ceiling_recorder._mode == "OFF", "Recorder mode must switch to OFF when max recording ceiling is reached"
     print("  [OK] Max recording ceiling (7.0s hard cutoff) successfully triggers auto-stop.")
 
+    # 8. Adaptive Speech Silence Separation (Low-level noise does not advance last_speech_time)
+    speech_recorder = STTRecorder()
+    auto_stopped_silence = []
+    speech_recorder._on_auto_stop = lambda: auto_stopped_silence.append(True)
+    with speech_recorder._lock:
+        speech_recorder._mode = "LISTENING"
+        speech_recorder._speech_detected = True
+        speech_recorder._recording_start_time = time.monotonic() - 1.0
+        speech_recorder._last_speech_time = time.monotonic() - 0.5
+        speech_recorder._noise_floor = 30.0
+        speech_recorder._barge_in_drain_until = 0.0
+
+    # 8a. Valid ongoing speech (RMS 250 > 180, vocal ratio 0.85 > 0.52) must advance last_speech_time
+    valid_chunk = np.random.randint(-1000, 1000, size=(512, 1), dtype=np.int16)
+    t_before = speech_recorder._last_speech_time
+    speech_recorder._handle_vad(valid_chunk, rms=250.0, voice_ratio=0.85)
+    assert speech_recorder._last_speech_time > t_before, "Valid speech frame must advance last_speech_time"
+    assert speech_recorder._mode == "LISTENING", "Valid speech must keep mode in LISTENING"
+
+    # 8b. Adaptive noise floor thresholding: noise_floor = 80 -> threshold = max(180, 80 * 2.5) = 200.0
+    # A frame with RMS 190 (above raw 180, ratio 0.70) must NOT qualify as ongoing speech due to high noise floor
+    speech_recorder._noise_floor = 80.0
+    t_speech_locked = speech_recorder._last_speech_time
+    speech_recorder._handle_vad(valid_chunk, rms=190.0, voice_ratio=0.70)
+    assert speech_recorder._last_speech_time == t_speech_locked, "Frame below noise_floor * 2.5 must not advance last_speech_time"
+
+    # 8c. Low-level non-vocal noise chunk: RMS 190 (above raw 180), vocal ratio 0.20 (below 0.52)
+    # Set speech detected 1.3 seconds ago (exceeding VAD_SILENCE_SECONDS=1.2)
+    initial_last_speech = time.monotonic() - 1.3
+    speech_recorder._last_speech_time = initial_last_speech
+    speech_recorder._noise_floor = 30.0
+    noise_chunk = np.random.randint(-200, 200, size=(512, 1), dtype=np.int16)
+    speech_recorder._handle_vad(noise_chunk, rms=190.0, voice_ratio=0.20)
+
+    # Verify speech timestamp was NOT updated and mode transitioned to OFF
+    assert speech_recorder._last_speech_time == initial_last_speech, "Low vocal ratio noise must NOT advance last_speech_time"
+    assert speech_recorder._mode == "OFF", "1.3s of silence should have triggered auto-stop despite low-level noise chunk"
+    print("  [OK] Adaptive silence separation verified: non-vocal noise correctly advances silence to auto-stop.")
+
+
 
 def test_calibrated_barge_in_and_speaker_bleed():
     print("\n--- [TEST 3/7] Calibrated Barge-In & Speaker-Bleed Calibration ---")
     
     assert settings.BARGE_IN_GRACE_MS == 800, f"Expected BARGE_IN_GRACE_MS=800, got {settings.BARGE_IN_GRACE_MS}"
-    assert settings.BARGE_IN_FRAMES_REQUIRED == 5, f"Expected BARGE_IN_FRAMES_REQUIRED=5, got {settings.BARGE_IN_FRAMES_REQUIRED}"
-    assert settings.BARGE_IN_RMS_MIN == 1500.0, f"Expected BARGE_IN_RMS_MIN=1500.0, got {settings.BARGE_IN_RMS_MIN}"
+    assert settings.BARGE_IN_FRAMES_REQUIRED == 3, f"Expected BARGE_IN_FRAMES_REQUIRED=3, got {settings.BARGE_IN_FRAMES_REQUIRED}"
+    assert settings.BARGE_IN_RMS_MIN == 650.0, f"Expected BARGE_IN_RMS_MIN=650.0, got {settings.BARGE_IN_RMS_MIN}"
+    assert settings.BARGE_IN_RMS_THRESHOLD == 650.0, f"Expected BARGE_IN_RMS_THRESHOLD=650.0, got {settings.BARGE_IN_RMS_THRESHOLD}"
     assert settings.BARGE_IN_VOICE_RATIO_THRESHOLD == 0.65, f"Expected BARGE_IN_VOICE_RATIO_THRESHOLD=0.65, got {settings.BARGE_IN_VOICE_RATIO_THRESHOLD}"
 
     # Simulate speaker bleed measurement during 800ms grace window
@@ -186,6 +227,43 @@ def test_calibrated_barge_in_and_speaker_bleed():
     assert recorder._speaker_bleed_rms == 300.0, "Speaker bleed RMS should capture peak speaker volume during grace window"
     assert recorder._mode == "OFF", "Mode should NOT switch to LISTENING during grace window"
     print(f"  [OK] Speaker bleed calibrated to {recorder._speaker_bleed_rms:.1f} RMS during 800ms grace window.")
+
+    # Post-grace-window: test rejection of speaker audio below calibrated threshold
+    with recorder._lock:
+        recorder._mode = "BARGE_IN_MONITOR"
+        recorder._barge_in_start_time = time.monotonic() - 1.0  # past 800ms grace window
+        recorder._speaker_bleed_rms = 300.0
+        recorder._barge_in_frame_count = 0
+
+    # Speaker audio frame of 400 RMS (below BARGE_IN_RMS_MIN 650.0) -> must NOT trigger
+    recorder._handle_barge_in(rms=400.0, voice_ratio=0.70)
+    assert recorder._barge_in_frame_count == 0, "Speaker audio below BARGE_IN_RMS_MIN should not increment barge-in frame count"
+    assert recorder._mode == "BARGE_IN_MONITOR"
+
+    # Multiplier rejection test: with high speaker bleed (e.g. 550 RMS), threshold = 550 * 1.35 = 742.5
+    with recorder._lock:
+        recorder._speaker_bleed_rms = 550.0
+        recorder._barge_in_frame_count = 0
+    recorder._handle_barge_in(rms=700.0, voice_ratio=0.80)
+    assert recorder._barge_in_frame_count == 0, "RMS 700.0 should be rejected by 550 * 1.35 = 742.5 threshold"
+
+    # Conversational barge-in trigger test: 3 consecutive frames of user speech (RMS 750 >= 650, ratio 0.80 >= 0.65)
+    with recorder._lock:
+        recorder._speaker_bleed_rms = 300.0  # Threshold = max(650.0, 300 * 1.35) = 650.0
+        recorder._barge_in_frame_count = 0
+    # Frame 1
+    recorder._handle_barge_in(rms=750.0, voice_ratio=0.80)
+    assert recorder._barge_in_frame_count == 1, "Frame 1 should advance barge-in frame count to 1"
+    assert recorder._mode == "BARGE_IN_MONITOR"
+    # Frame 2
+    recorder._handle_barge_in(rms=750.0, voice_ratio=0.80)
+    assert recorder._barge_in_frame_count == 2, "Frame 2 should advance barge-in frame count to 2"
+    assert recorder._mode == "BARGE_IN_MONITOR"
+    # Frame 3 (reaches BARGE_IN_FRAMES_REQUIRED == 3 -> switches to LISTENING)
+    recorder._handle_barge_in(rms=750.0, voice_ratio=0.80)
+    assert recorder._mode == "LISTENING", "Mode should transition to LISTENING on 3rd barge-in frame"
+    assert recorder._barge_in_frame_count == 0, "Frame count should reset to 0 on mode transition"
+    print("  [OK] Conversational barge-in verified: 3 frames >= 650.0 RMS cleanly transition to LISTENING.")
 
     # Audio continuity on stop_barge_in_monitor
     with recorder._lock:
@@ -334,7 +412,9 @@ def test_os_control_and_llm_rules():
     assert "CRITICAL TOOL CALLING RULES:" in SYSTEM_PROMPT
     assert "IMPERATIVE ACTION:" in SYSTEM_PROMPT
     assert "INFORMATIONAL QUERY:" in SYSTEM_PROMPT
-    print("  [OK] SYSTEM_PROMPT imperative vs informational rules verified.")
+    assert "CONCISE SPOKEN RESPONSES:" in SYSTEM_PROMPT
+    assert "under 2 concise sentences" in SYSTEM_PROMPT
+    print("  [OK] SYSTEM_PROMPT imperative vs informational rules and concise spoken responses verified.")
 
 
 def test_lexical_echo_cancellation_and_preroll_isolation():
