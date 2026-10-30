@@ -38,12 +38,16 @@ def test_tts_playback():
     tts_worker.speak(test_phrase, on_start=on_start, on_complete=on_complete)
 
     # Wait up to 5 seconds for completion
-    timeout = time.time() + 5.0
+    t_start = time.time()
+    timeout = t_start + 5.0
     while not completed and time.time() < timeout:
-        time.sleep(0.1)
+        time.sleep(0.05)
 
+    elapsed = time.time() - t_start
+    print(f"  -> Playback took {elapsed:.3f} seconds to complete")
     assert started, "TTS on_start callback was not called"
     assert completed, "TTS on_complete callback was not called"
+    assert elapsed > 0.8, f"Playback finished suspiciously fast ({elapsed:.3f}s), on_complete fired before speech finished!"
     print("  [OK] TTS playback completed successfully.")
 
 
@@ -61,11 +65,16 @@ def test_tts_interruption():
     tts_worker.speak("Third queued utterance that should never play.", on_complete=on_done)
 
     time.sleep(0.3)
+    t0 = time.perf_counter()
     tts_worker.stop_speaking()
+    stop_duration = time.perf_counter() - t0
+    print(f"  -> stop_speaking took {stop_duration:.4f}s")
 
     # Queue should be completely drained
     assert tts_worker._queue.empty(), "TTS queue was not emptied by stop_speaking"
     assert not tts_worker.is_speaking(), "is_speaking() should be False after stop_speaking"
+    assert not interrupted_completed, "Interrupted utterance must NOT fire on_complete callback!"
+    assert stop_duration < 0.25, f"stop_speaking took too long ({stop_duration:.4f}s > 0.25s), likely hit purge timeout or race condition"
     print("  [OK] stop_speaking immediately drained queue and reset speech state.")
 
     # Verify subsequent utterance still works after interruption (checks _inLoop recovery)
@@ -109,6 +118,45 @@ def test_screenshot_path_feedback():
         print(f"  [OK] Screenshot display surface handled gracefully: {res['message']}")
 
 
+def test_rapid_interruptions_and_concurrency():
+    print("[TEST 5/5] Testing rapid interruptions, idle stop, and concurrency...")
+    # 1. Idle stop_speaking
+    t0 = time.perf_counter()
+    tts_worker.stop_speaking()
+    idle_dur = time.perf_counter() - t0
+    assert idle_dur < 0.1, f"Idle stop_speaking took too long: {idle_dur:.4f}s"
+    assert not tts_worker.is_speaking(), "is_speaking() should be False when idle"
+    print(f"  [OK] Idle stop_speaking completed in {idle_dur*1000:.2f}ms")
+
+    # 2. Rapid interruptions at varying deltas (0ms, 10ms, 30ms, 60ms)
+    for idx, delay_ms in enumerate([0, 10, 30, 60]):
+        started = []
+        completed = []
+        tts_worker.speak(
+            f"Rapid utterance {idx} with lots of words to speak for barge-in test.",
+            on_start=lambda: started.append(True),
+            on_complete=lambda: completed.append(True),
+        )
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+        t_stop = time.perf_counter()
+        tts_worker.stop_speaking()
+        dur = time.perf_counter() - t_stop
+        assert dur < 0.35, f"Rapid stop at delay {delay_ms}ms took too long: {dur:.4f}s"
+        assert not tts_worker.is_speaking(), f"is_speaking() was True after stop at delay {delay_ms}ms"
+        assert not completed, f"Completed callback fired despite interrupt at delay {delay_ms}ms!"
+        print(f"  [OK] Rapid interrupt at {delay_ms}ms delay stopped in {dur*1000:.2f}ms")
+
+    # 3. Clean recovery after rapid interrupts
+    rec_done = []
+    tts_worker.speak("Final recovery confirmation.", on_complete=lambda: rec_done.append(True))
+    timeout = time.time() + 4.0
+    while not rec_done and time.time() < timeout:
+        time.sleep(0.05)
+    assert rec_done, "TTS failed to recover cleanly after rapid interruption sequence"
+    print("  [OK] Rapid interruption and recovery stress test passed cleanly.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO OS Control & TTS Fixes Verification Test")
@@ -118,6 +166,7 @@ if __name__ == "__main__":
         test_tts_interruption()
         test_lock_screen_signature_and_feedback()
         test_screenshot_path_feedback()
+        test_rapid_interruptions_and_concurrency()
         print("\n==================================================")
         print("  ALL VERIFICATION TESTS PASSED [OK]")
         print("==================================================")

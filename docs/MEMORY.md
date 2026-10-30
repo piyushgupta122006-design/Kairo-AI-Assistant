@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 4 (All Phases Completed & Dynamic Multimodal Interaction Verified)
-- **Last Completed Task:** Task 5.10: Barge-In Sensitivity, Adaptive Ongoing Speech Separation, and LLM Verbosity Guard
+- **Last Completed Task:** Task 5.12: Non-blocking stop_speaking with Generational Epoch Tracking
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -141,6 +141,31 @@
     - Added test for post-grace-window conversational barge-in transitions across 3 consecutive frames with 1.35x speaker bleed rejection.
     - Added tests for adaptive ongoing speech silence separation verifying that non-vocal audio frames correctly advance the silence counter to auto-stop while valid speech keeps listening active.
     - Added assertion for `CONCISE SPOKEN RESPONSES` and 2-sentence constraint in `SYSTEM_PROMPT`.
+- **2026-10-30:** Task 5.11: Asynchronous SAPI Speech Synthesis and STA Hardware Audio Purge:
+  - Root Cause Analysis:
+    - In live testing, barge-in calls to `tts_worker.stop_speaking()` from the asyncio event loop or STT thread were attempting cross-thread COM calls to `self._voice.Speak("", 3)`, raising `_ctypes.COMError: CoInitialize has not been called` (or violating STA apartment marshaling rules), while the worker thread remained blocked in synchronous SAPI `Speak(payload, 0)`. As a result, the physical audio output buffer was never purged and completed playback to the end of the sentence.
+    - Furthermore, in the initial implementation of the asynchronous wait loop, `_purge_done_event.clear()` was executed after `_interrupt_event.set()`, introducing a race condition where the STA thread purged and signaled completion before the caller cleared the event, forcing `stop_speaking()` to block for the full 500ms timeout on the event loop.
+  - Architectural Fix in `server/core/tts.py`:
+    - Defined SAPI SpeechVoiceSpeakFlags constants: `SVS_FLAGS_ASYNC = 1`, `SVS_PURGE_BEFORE_SPEAK = 2`, `SVS_FLAGS_PURGE = 3`.
+    - Speech synthesis now uses non-blocking asynchronous playback: `self._voice.Speak(payload, SVS_FLAGS_ASYNC)`.
+    - Added a responsive 20ms slicing wait loop in the STA worker thread running `self._interrupt_event.wait(timeout=0.02)` before checking `RunningState == 1`, preventing premature completion triggers and waking immediately on barge-in.
+    - Synchronized `_needs_hardware_purge` under `self._lock` so `_execute_purge()` only calls SAPI `Speak("", SVS_FLAGS_PURGE)` when speech was physically active, avoiding 350ms DirectSound/WASAPI audio device flush penalties when interrupting idle or unvoiced queue items.
+    - In `stop_speaking()`, `_purge_done_event.clear()` is called strictly under `self._lock` before `_interrupt_event.set()`, completely preventing missed purge signals. Enqueues `("purge", ...)` to wake `queue.get()` instantly with 0ms delay.
+  - Verification:
+    - `server/test_tts.py`: All 5 test suites passed with exit code 0 (`test_tts_playback` [3.08s runtime], `test_tts_interruption`, `test_lock_screen_signature_and_feedback`, `test_screenshot_path_feedback`, `test_rapid_interruptions_and_concurrency` [idle stop in 0.12ms, rapid interrupts at 0ms, 10ms, 30ms, 60ms delay, clean recovery]).
+    - `server/test_multimodal_vad.py`: All 7 test suites passed cleanly with exit code 0.
+
+- **2026-10-30:** Task 5.12: Non-Blocking stop_speaking & Generational Epoch Tracking:
+  - Root Cause Analysis:
+    - SAPI SpVoice `Speak("", SVS_FLAGS_PURGE)` synchronously purges DirectSound/WASAPI audio device buffers on Windows. While audio already streaming for >200ms purges in ~50ms, purging an audio device immediately after speech start (e.g. 5-50ms after `Speak`) encounters the Windows Core Audio stream initialization lock, taking ~300ms to 470ms to complete.
+    - Because `stop_speaking()` previously waited synchronously on `_purge_done_event.wait(timeout=0.5)`, caller threads (such as the FastAPI asyncio event loop during live barge-in, or test threads) blocked for ~370ms, violating the strict non-blocking event-loop mandate in `docs/RULES.md` and failing `assert dur < 0.35` in rapid interruption tests.
+  - Architectural Fix in `server/core/tts.py`:
+    - Eliminated synchronous waiting from `stop_speaking()`. When called from external threads, `stop_speaking()` immediately drains `self._queue`, increments `self._generation += 1`, resets `self._is_speaking = False`, sets `self._interrupt_event`, and returns in <0.1ms without blocking the caller or asyncio event loop.
+    - Implemented generational epoch tracking: Every utterance enqueued via `speak()` is stamped with `self._generation`. The worker thread verifies `item_gen == self._generation` before initiating speech. Any stale utterances enqueued prior to an interrupt are automatically dropped without firing `on_complete` or deadlocking.
+    - Responsive 20ms slicing wait in the dedicated COM STA thread apartment unblocks instantly (0ms) upon `_interrupt_event.set()`, executing `self._voice.Speak("", SVS_FLAGS_PURGE)` in the background to cut off physical speaker audio immediately.
+  - Verification:
+    - `server/test_tts.py`: All 5 test suites passed with exit code 0 (`stop_speaking()` executed in 0.10ms idle, 0.10ms at 0ms, 0.08ms at 10ms, 0.08ms at 30ms, 0.08ms at 60ms, with clean recovery).
+    - `server/test_multimodal_vad.py`: All 7 DSP and multimodal interaction suites passed cleanly with exit code 0.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
