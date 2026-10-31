@@ -32,3 +32,7 @@
 - [x] **Task 5.10:** Barge-In sensitivity calibration (650.0 RMS, 3 frames, 1.35x bleed multiplier), adaptive speech silence separation (requiring vocal ratio and noise floor threshold during active speech), and LLM spoken verbosity guard (<2 concise sentences).
 - [x] **Task 5.11:** Asynchronous non-blocking SAPI speech synthesis (`SVSFlagsAsync = 1`) and instant hardware audio output buffer purge (`SVSFPurgeBeforeSpeak = 2`, `flags = 3`) executed strictly inside the dedicated COM STA thread apartment.
 - [x] **Task 5.12:** Non-blocking `stop_speaking()` with generational epoch tracking, zero caller event-loop blocking, and background STA hardware buffer purging.
+
+
+## Phase 6: System Bridges & OS Integration
+- [x] **Task 6.1:** Production-Grade Windows Native Toast Notification Bridge (`winotify` primary zero-latency engine, `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Kairo Assistant.lnk` AUMID registration, rate-limited burst queue with 600ms debouncing, secondary PowerShell WinRT XML fallback, non-blocking reminder alert triggers, and direct tool registry wiring).

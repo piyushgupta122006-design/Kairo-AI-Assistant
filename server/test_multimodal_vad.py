@@ -27,7 +27,7 @@ from server.main import (
     manager,
     last_assistant_speech,
 )
-from server.tools import os_control
+from server.tools import notifications, os_control
 
 
 def test_native_sapi_tts_multiturn_and_interruption():
@@ -565,6 +565,71 @@ def test_lexical_echo_cancellation_and_preroll_isolation():
     print("  [OK] Fast-path priority verified: imperative OS actions bypass lexical echo check.")
 
 
+def test_native_windows_toast_notification():
+    print("\n--- [TEST 8/8] Windows Native Toast Notification Bridge ---")
+    
+    # 1. Primary engine & AUMID registration check
+    assert notifications.HAS_WINOTIFY is True, "winotify must be installed and active"
+    assert notifications.PRIMARY_ENGINE == "winotify", f"Expected primary engine 'winotify', got {notifications.PRIMARY_ENGINE}"
+    
+    aumid = notifications.ensure_aumid_registered()
+    assert aumid == "Kairo.Desktop.Assistant", f"Expected AUMID 'Kairo.Desktop.Assistant', got {aumid}"
+    lnk_path = os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Kairo Assistant.lnk")
+    assert os.path.exists(lnk_path), f"Start Menu shortcut '{lnk_path}' must exist"
+    print(f"  [OK] Primary engine '{notifications.PRIMARY_ENGINE}' active with verified Start Menu AUMID shortcut.")
+
+    # 2. Direct tool registry integration
+    assert "send_toast" in DIRECT_TOOL_REGISTRY, "send_toast must be registered in DIRECT_TOOL_REGISTRY"
+    assert "notify" in DIRECT_TOOL_REGISTRY, "notify must be registered in DIRECT_TOOL_REGISTRY"
+    
+    # 3. Fast-path intent router patterns
+    matched_test = parse_imperative_os_command("test notification")
+    assert matched_test is not None, "'test notification' should match fast-path"
+    assert matched_test["tool"] == "send_toast"
+    
+    matched_toast = parse_imperative_os_command("send toast")
+    assert matched_toast is not None, "'send toast' should match fast-path"
+    assert matched_toast["tool"] == "send_toast"
+
+    matched_hinglish = parse_imperative_os_command("notification dikhao")
+    assert matched_hinglish is not None, "'notification dikhao' should match fast-path"
+    assert matched_hinglish["tool"] == "send_toast"
+
+    # 4. In-process dispatch latency check (< 50ms)
+    t0 = time.perf_counter()
+    res = notifications.send_toast_notification(
+        title="Kairo Test Suite",
+        message="Automated toast bridge verification banner.",
+    )
+    duration = time.perf_counter() - t0
+    print(f"  -> Toast dispatch latency: {duration*1000:.3f}ms (result={res})")
+    assert duration < 0.05, f"Toast dispatch too slow: {duration:.4f}s > 50ms"
+    assert res is True, "send_toast_notification should return True"
+
+    # 5. Burst queue debouncing (3 concurrent calls without thread deadlock)
+    t_burst = time.perf_counter()
+    for i in range(3):
+        ok = notifications.send_toast_notification(f"Burst {i}", f"Testing burst queue message {i}")
+        assert ok is True, f"Burst {i} failed to enqueue"
+    burst_dur = time.perf_counter() - t_burst
+    assert burst_dur < 0.05, f"Burst enqueueing took too long: {burst_dur:.4f}s"
+    print(f"  [OK] 3-burst toast queue handled in {burst_dur*1000:.2f}ms without thread deadlock.")
+
+    # 6. Tool wrapper schema check
+    tool_out = notifications.send_toast_tool(title="Kairo Tool Test", message="Tool execution verification")
+    assert isinstance(tool_out, dict), "send_toast_tool must return dict"
+    assert tool_out.get("status") == "success"
+    assert "Notification banner queued" in tool_out.get("message", "")
+
+    # 7. Asynchronous fire-and-forget dispatch
+    t_async_start = time.perf_counter()
+    notifications.send_toast_notification_async(title="Kairo Async", message="Async background toast")
+    async_dur = time.perf_counter() - t_async_start
+    assert async_dur < 0.05, f"send_toast_notification_async blocked caller thread ({async_dur:.4f}s)!"
+    print(f"  [OK] Asynchronous fire-and-forget dispatch returned in {async_dur*1000:.2f}ms.")
+    print("  [OK] Production-grade Windows Native Toast Notification Bridge verified operational.")
+
+
 if __name__ == "__main__":
     print("======================================================================")
     print("  KAIRO PRODUCTION DSP AUDIO PIPELINE & INTENT ROUTER VERIFICATION")
@@ -578,8 +643,9 @@ if __name__ == "__main__":
         test_negation_safe_and_app_launch_router()
         test_os_control_and_llm_rules()
         test_lexical_echo_cancellation_and_preroll_isolation()
+        test_native_windows_toast_notification()
         print("\n======================================================================")
-        print("  >>> ALL 7 PRODUCTION DSP & INTENT ROUTER SUITES PASSED [OK] <<<")
+        print("  >>> ALL 8 PRODUCTION DSP, ROUTER & NOTIFICATION SUITES PASSED [OK] <<<")
         print("======================================================================")
     finally:
         tts_worker.shutdown()

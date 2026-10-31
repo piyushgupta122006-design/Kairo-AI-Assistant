@@ -87,6 +87,13 @@ def _on_reminder_triggered(reminder_id: int, title: str, due_time_iso: str) -> N
     # 3. Speak non-blocking vocal alert
     tts_worker.speak(f"Reminder alert: {title}")
 
+    # 4. Trigger non-blocking native Windows toast notification banner
+    try:
+        from tools.notifications import send_toast_notification_async
+        send_toast_notification_async(title="Kairo Reminder", message=title)
+    except Exception as notif_err:
+        logger.warning(f"Could not send native toast notification for reminder {reminder_id}: {notif_err}")
+
 
 def schedule_reminder_job(reminder_id: int, title: str, due_datetime_utc: datetime) -> None:
     """Register an event-driven date job with APScheduler."""

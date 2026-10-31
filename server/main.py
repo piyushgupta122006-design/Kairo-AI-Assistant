@@ -17,7 +17,7 @@ from core import memory_db
 from core.llm import LLMResult, groq_brain
 from core.stt import stt_recorder
 from core.tts import tts_worker
-from tools import file_reader, os_control, reminders
+from tools import file_reader, notifications, os_control, reminders
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,6 +64,8 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
     "mute_volume": os_control.mute_volume,
     "set_volume": os_control.set_volume,
     "launch_app": os_control.launch_app,
+    "send_toast": notifications.send_toast_tool,
+    "notify": notifications.send_toast_tool,
 }
 
 
@@ -131,6 +133,10 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
             }
             canonical_app = app_mapping.get(raw_app, raw_app)
             return {"tool": "launch_app", "args": {"app_name": canonical_app}}
+
+    # 8. Test Toast Notification: e.g. "test notification", "send toast", "test toast", "notification test", "notification bhejo"
+    if re.search(r"\b(?:test\s+(?:a\s+)?notification|send\s+(?:a\s+)?toast|test\s+toast|notification\s+(?:test|bhejo|dikhao))\b", clean):
+        return {"tool": "send_toast", "args": {"title": "Kairo Assistant", "message": "Test notification from Kairo!"}}
 
     return None
 

@@ -1,8 +1,8 @@
 # Project Memory & Agent State Ledger
 
 ## Current Status
-- **Active Phase:** Phase 4 (All Phases Completed & Dynamic Multimodal Interaction Verified)
-- **Last Completed Task:** Task 5.12: Non-blocking stop_speaking with Generational Epoch Tracking
+- **Active Phase:** Phase 6 (System Bridges & OS Integration)
+- **Last Completed Task:** Task 6.1: Windows Native Toast Notification Bridge
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -166,6 +166,21 @@
   - Verification:
     - `server/test_tts.py`: All 5 test suites passed with exit code 0 (`stop_speaking()` executed in 0.10ms idle, 0.10ms at 0ms, 0.08ms at 10ms, 0.08ms at 30ms, 0.08ms at 60ms, with clean recovery).
     - `server/test_multimodal_vad.py`: All 7 DSP and multimodal interaction suites passed cleanly with exit code 0.
+- **2026-10-31:** Task 6.1: Production-Grade Windows Native Toast Notification Bridge:
+  - `server/requirements.txt`:
+    - Installed `winotify==1.1.0` in the active Python environment and pinned `winotify>=0.2.0`.
+  - `server/tools/notifications.py`:
+    - Implemented `ensure_aumid_registered() -> str`: Checks and creates `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Kairo Assistant.lnk` pointing to `start_kairo.bat` (or python executable) via base64 encoded PowerShell script and registers URL protocol via `winotify.Registry(app_id="Kairo.Desktop.Assistant")`.
+    - Made `winotify.Notification` the primary zero-latency execution path, keeping the base64 PowerShell WinRT XML Toast script purely as a secondary fallback.
+    - Implemented thread-safe `ToastDispatcher` worker thread (`Kairo-Toast-Dispatcher`) backed by `queue.Queue` with an enforced 600ms spacing between successive notifications, preventing banner overlap and Windows Action Center flooding.
+    - Non-blocking calling latency: `send_toast_notification()`, `send_toast_notification_async()`, and `send_toast_tool()` enqueue immediately (measured 0.032ms, strictly < 50ms) without blocking callers.
+  - `server/tools/reminders.py`:
+    - Expired reminders feed into the rate-limited toast dispatcher concurrently with WebSocket `REMINDER_ALERT` events and SAPI vocal alerts.
+  - `server/main.py`:
+    - Registered `send_toast` and `notify` into `DIRECT_TOOL_REGISTRY` and wired fast-path intent router patterns.
+  - Verification:
+    - `server/test_multimodal_vad.py`: Test Suite 8 upgraded to verify `HAS_WINOTIFY is True`, primary engine `winotify`, Start Menu AUMID shortcut existence, sub-50ms dispatch latency (0.032ms), and 3-burst queue debouncing without deadlock (0.01ms). All 8 production test suites passed with exit code 0.
+    - `npm --prefix client run build`: 0 TypeScript errors.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
