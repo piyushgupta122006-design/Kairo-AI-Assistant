@@ -378,10 +378,18 @@ def test_negation_safe_and_app_launch_router():
         "what is the volume level?",
         "summarize the uploaded document",
         "remind me to take medicine in 1 hour",
+        "how does a battery work?",
+        "why does a battery discharge?",
     ]
     for q in questions:
         assert parse_imperative_os_command(q) is None, f"Question '{q}' should return None"
     print("  [OK] Informational questions and document queries correctly bypass fast-path to LLM.")
+
+    # 4b. Telemetry questions route directly to fast-path tools
+    assert parse_imperative_os_command("cpu usage?") == {"tool": "system_status", "args": {}}
+    assert parse_imperative_os_command("tell me system status") == {"tool": "system_status", "args": {}}
+    assert parse_imperative_os_command("battery kitni hai?") == {"tool": "get_battery", "args": {}}
+    print("  [OK] Telemetry queries with punctuation and questions route directly to fast-path tools.")
 
     # 5. DIRECT_TOOL_REGISTRY verification
     for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume", "launch_app"]:
@@ -429,7 +437,10 @@ def test_os_control_and_llm_rules():
     assert "INFORMATIONAL QUERY:" in SYSTEM_PROMPT
     assert "CONCISE SPOKEN RESPONSES:" in SYSTEM_PROMPT
     assert "under 2 concise sentences" in SYSTEM_PROMPT
-    print("  [OK] SYSTEM_PROMPT imperative vs informational rules and concise spoken responses verified.")
+    assert "STRICT TOOL CALL FORMAT:" in SYSTEM_PROMPT
+    assert "SPOKEN NUMBERS & TELEMETRY:" in SYSTEM_PROMPT
+    assert "NEVER output raw XML tags" in SYSTEM_PROMPT
+    print("  [OK] SYSTEM_PROMPT imperative vs informational rules, tool calling format, and concise spoken responses verified.")
 
 
 def test_lexical_echo_cancellation_and_preroll_isolation():

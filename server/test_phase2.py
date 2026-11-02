@@ -59,8 +59,8 @@ def test_groq_llm():
     print("\n--- Testing Groq LLM Brain & Tool Calling ---")
     from core.llm import groq_brain
 
-    # Test tool dispatching
-    result = groq_brain.process_message("Please set the master volume to 55 percent")
+    # Test tool dispatching with isolated empty history
+    result = groq_brain.process_message("Please set the master volume to 55 percent", history=[])
     print(f"Assistant Response: {result.text}")
     print(f"Tool Events: {result.tool_events}")
 

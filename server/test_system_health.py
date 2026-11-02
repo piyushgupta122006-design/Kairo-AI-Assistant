@@ -115,17 +115,35 @@ def test_intent_router_patterns():
         "kitna charge hai",
         "battery kitni hai",
         "battery kya hai",
+        "battery status?",
+        "battery kitni hai?",
+        "what is the battery percentage?",
     ]
     for q in battery_queries:
         res = parse_imperative_os_command(q)
         assert res is not None, f"Query '{q}' failed to match fast-path intent router"
         assert res["tool"] == "get_battery", f"Query '{q}' routed to '{res['tool']}', expected 'get_battery'"
 
+    # Educational / informational questions must bypass to LLM (return None)
+    battery_questions = [
+        "how does a battery work?",
+        "why does a battery discharge?",
+    ]
+    for q in battery_questions:
+        res = parse_imperative_os_command(q)
+        assert res is None, f"Query '{q}' should bypass to LLM, but got {res}"
+
     # System metrics patterns
     system_queries = [
         "system status",
         "system health",
         "system metrics",
+        "tell me system status",
+        "system status?",
+        "what is the system status?",
+        "cpu usage?",
+        "ram usage?",
+        "memory usage?",
     ]
     for q in system_queries:
         res = parse_imperative_os_command(q)

@@ -2,7 +2,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-from groq import Groq
+from groq import BadRequestError, Groq
 from pydantic import BaseModel, Field
 
 from config import settings
@@ -191,10 +191,12 @@ Never invent tool parameters that are not specified in the schema.
 
 CONCISE SPOKEN RESPONSES:
 - Keep all direct answers strictly under 2 concise sentences unless the user explicitly requests a detailed explanation, list, or step-by-step guide. Do not list every capability unless specifically asked.
+- SPOKEN NUMBERS & TELEMETRY: Always round CPU, RAM, memory, and battery percentages to whole integer numbers (e.g. '29 percent' instead of '28.7%'). Never output decimal percentages in spoken responses.
 
 CRITICAL TOOL CALLING RULES:
 - IMPERATIVE ACTION: When the user requests an action (e.g., 'lock screen', 'take screenshot', 'mute', 'set volume to X', 'open code'), call the tool function. NEVER respond claiming an action was completed without issuing the tool call.
-- INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text."""
+- INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text.
+- STRICT TOOL CALL FORMAT: NEVER output raw XML tags, markdown blocks, or text prefixes like `<tool_call>` or `call:`. Strictly use the native API function calling structure."""
 
 import re
 
@@ -312,10 +314,35 @@ class GroqBrain:
                 temperature=0.1,
                 max_tokens=500,
             )
+        except BadRequestError as e:
+            logger.warning(f"Groq tool validation error: {e}. Retrying with anti-hallucination guard...")
+            try:
+                fallback_messages = list(messages)
+                fallback_messages.append({
+                    "role": "system",
+                    "content": (
+                        "CRITICAL NOTICE: A tool execution error occurred while processing the user's request. "
+                        "The requested action WAS NOT performed. You must NOT claim or imply that any reminder, "
+                        "volume change, screenshot, application launch, or system action was completed. "
+                        "State in one brief sentence that the action could not be completed and ask the user to repeat the command."
+                    ),
+                })
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=fallback_messages,
+                    temperature=0.1,
+                    max_tokens=200,
+                )
+            except Exception as retry_err:
+                logger.error(f"Groq fallback completion failed: {retry_err}")
+                return LLMResult(
+                    text="I encountered a technical error processing that command. Please repeat your request.",
+                    tool_events=[],
+                )
         except Exception as e:
             logger.error(f"Groq API error on initial completion: {e}")
             return LLMResult(
-                text=f"Error connecting to AI inference service: {e}",
+                text="Unable to connect to the AI service. Please verify your connection.",
                 tool_events=[],
             )
 

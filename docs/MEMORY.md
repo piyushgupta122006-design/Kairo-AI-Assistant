@@ -257,6 +257,27 @@
     - `server/test_tts.py`: All checks passed.
     - `npm --prefix client run build`: 0 TypeScript errors.
 
+- **2026-11-02:** Task 6.5: Groq Tool Calling 400 Fallback & Router Punctuation/Telemetry Hardening:
+  - `server/core/llm.py`:
+    - Updated `SYSTEM_PROMPT` with strict rules:
+      * `STRICT TOOL CALL FORMAT`: Forbids raw XML tags, markdown blocks, or text prefixes like `<tool_call>` or `call:`, enforcing native API function calling structure.
+      * `SPOKEN NUMBERS & TELEMETRY`: Mandates whole integer percentages (e.g. '29 percent' instead of '28.7%') and prohibits decimal percentages in spoken responses.
+    - Wrapped Groq Chat Completion call in `try...except BadRequestError`. On tool validation error (e.g., model outputting `<tool_call>` or unregistered function names), catches the 400 and retries once with an explicit anti-hallucination system notice (`"CRITICAL NOTICE: A tool execution error occurred... The requested action WAS NOT performed... State in one brief sentence that the action could not be completed and ask the user to repeat the command"`). This prevents technical JSON error dumps and eliminates false completion claims for unexecuted actions (reminders, volume, app launch).
+  - `server/main.py` (`parse_imperative_os_command`):
+    - Stripped trailing punctuation (`clean = re.sub(r"[?!.]+$", "", text.lower().strip()).strip()`) so questions like `"system status?"`, `"battery status?"`, and `"battery kitni hai?"` match fast-path regex without regex boundary failure.
+    - Added educational question guard (`re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b|\bexplain\b", clean)`): ensures explanatory queries (e.g. `"How does a battery work?"`, `"Why does a battery discharge?"`) bypass fast-path and route cleanly to the LLM.
+    - Added dedicated fast-path patterns for standalone and conversational CPU, RAM, and memory telemetry (`cpu usage`, `ram usage`, `memory usage`, `system status`, `system health`, `system metrics`, `tell me system status`) routing to `system_status`.
+    - Added battery telemetry patterns (`battery`, `battery status`, `battery percentage`, `battery level`, `laptop charge`, `charge kitna hai`, `battery kitni hai`, etc.) with educational term exclusion routing directly to `get_battery`.
+  - `server/test_phase2.py`:
+    - Passed `history=[]` in `test_groq_llm` to ensure unit test isolation and prevent database chat history pollution from interfering with tool execution checks.
+  - Verification:
+    - `server/test_system_health.py`: 5/5 test suites passed (added punctuation, conversational questions, and educational bypass assertions).
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed (added educational query bypass tests, punctuation telemetry routing checks, and system prompt rule assertions).
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
 - Python 3.14 on host: pre-built wheels for `PyAudio` are not distributed on PyPI; `sounddevice` with standard library `wave` is used and verified.

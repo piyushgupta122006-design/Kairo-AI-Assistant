@@ -86,7 +86,7 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     Bypasses LLM for 0ms latency and 100% execution reliability on core actions.
     Returns dict with 'tool' and 'args' if matched, otherwise None.
     """
-    clean = text.lower().strip()
+    clean = re.sub(r"[?!.]+$", "", text.lower().strip()).strip()
     if not clean:
         return None
 
@@ -94,7 +94,19 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\b(don't|do\s+not|not|never|mat|nahi|na|stop)\b", clean):
         return None
 
-    # 2. Informational question check — questions should route to LLM
+    # Explanatory / educational questions must always route to LLM
+    if re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b|\bexplain\b", clean):
+        return None
+
+    # Battery & System Health Telemetry (handles 'tell me system status', 'system status?', 'cpu usage?', 'battery kitni hai?')
+    if re.search(r"\b(?:system\s*(?:status|health|metrics|state|report)|cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left))\b", clean):
+        return {"tool": "system_status", "args": {}}
+
+    if re.search(r"\b(?:battery(?:\s*(?:status|percentage|percent|level|kitni\s*hai|kya\s*hai|life|check))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge)\b", clean):
+        if not re.search(r"\b(work|works|working|made|invented|type|types|history)\b", clean):
+            return {"tool": "get_battery", "args": {}}
+
+    # 2. Informational question check — non-telemetry questions should route to LLM
     if re.search(r"^(where|how|why|what|when|which|kahan|kaise|kyun|kya)\b|\?$", clean):
         return None
 
@@ -148,12 +160,6 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     # 8. Test Toast Notification: e.g. "test notification", "send toast", "test toast", "notification test", "notification bhejo"
     if re.search(r"\b(?:test\s+(?:a\s+)?notification|send\s+(?:a\s+)?toast|test\s+toast|notification\s+(?:test|bhejo|dikhao))\b", clean):
         return {"tool": "send_toast", "args": {"title": "Kairo Assistant", "message": "Test notification from Kairo!"}}
-
-    # 9. Battery & System Health: e.g. "battery", "battery status", "charge kitna hai", "kitna charge hai", "laptop charge", "system status"
-    if re.search(r"\b(?:battery(?:\s*(?:status|percentage|level|kitni\s*hai|kya\s*hai))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge|system\s*(?:status|health|metrics))\b", clean):
-        if "system" in clean:
-            return {"tool": "system_status", "args": {}}
-        return {"tool": "get_battery", "args": {}}
 
     return None
 
