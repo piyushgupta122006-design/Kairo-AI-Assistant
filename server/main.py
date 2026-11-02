@@ -1,3 +1,12 @@
+from pathlib import Path
+import sys
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent if "tools" in __file__ else Path(__file__).resolve().parent.parent
+SERVER_DIR = Path(__file__).resolve().parent if "main.py" in __file__ else Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -17,7 +26,7 @@ from core import memory_db
 from core.llm import LLMResult, groq_brain
 from core.stt import stt_recorder
 from core.tts import tts_worker
-from tools import file_reader, notifications, os_control, reminders
+from tools import file_reader, notifications, os_control, reminders, system_health
 
 logging.basicConfig(
     level=logging.INFO,
@@ -66,6 +75,8 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
     "launch_app": os_control.launch_app,
     "send_toast": notifications.send_toast_tool,
     "notify": notifications.send_toast_tool,
+    "get_battery": system_health.battery_status_tool,
+    "system_status": system_health.system_metrics_tool,
 }
 
 
@@ -99,8 +110,8 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\b(mute|unmute|awaaz\s*band)\b", clean):
         return {"tool": "mute_volume", "args": {"state": None}}
 
-    # 6. Volume Set: e.g. "set volume to 50", "volume 70"
-    vol_match = re.search(r"\b(?:set\s*volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)
+    # 6. Volume Set: e.g. "set volume to 50", "set system volume to 40", "volume 70"
+    vol_match = re.search(r"\b(?:set\s*(?:the\s+|system\s+|master\s+|sound\s+)?volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)
     if vol_match:
         val_str = vol_match.group(1) or vol_match.group(2)
         try:
@@ -138,6 +149,12 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\b(?:test\s+(?:a\s+)?notification|send\s+(?:a\s+)?toast|test\s+toast|notification\s+(?:test|bhejo|dikhao))\b", clean):
         return {"tool": "send_toast", "args": {"title": "Kairo Assistant", "message": "Test notification from Kairo!"}}
 
+    # 9. Battery & System Health: e.g. "battery", "battery status", "charge kitna hai", "kitna charge hai", "laptop charge", "system status"
+    if re.search(r"\b(?:battery(?:\s*(?:status|percentage|level|kitni\s*hai|kya\s*hai))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge|system\s*(?:status|health|metrics))\b", clean):
+        if "system" in clean:
+            return {"tool": "system_status", "args": {}}
+        return {"tool": "get_battery", "args": {}}
+
     return None
 
 
@@ -162,27 +179,24 @@ STOP_WORDS = {
 }
 
 
-def is_acoustic_echo_of_assistant(user_text: str, assistant_text: str) -> bool:
+def is_acoustic_echo_of_assistant(user_text: str, assistant_text: str, is_reminder: Optional[bool] = None) -> bool:
     """
     Detect whether transcribed user speech is an acoustic echo of Kairo's own
     recently spoken TTS audio leaking into the microphone.
-    Applies 3 guard checks:
-    1. Substring match for normalized string length >= 8.
-    2. Content-word overlap >= 0.60 across >= 2 content words (excluding common stop words).
-    3. Any consecutive 3-gram (3-word sequence) from user tokens matching assistant text.
+    Applies 4 guard checks:
+    1. Single-token tail protection using EXACT set membership in asst_tokens (excluding stop words).
+    2. Exact full-phrase match for reminders (or substring match for general queries >= 8 chars).
+    3. Content-word overlap >= 0.60 across >= 2 content words (bypassed if reminder intent).
+    4. Any consecutive 3-gram (3-word sequence) from user tokens matching assistant text (bypassed if reminder intent).
     """
     if not user_text or not assistant_text:
         return False
 
-    norm_user = re.sub(r"[^\w\s]", "", user_text.lower()).strip()
-    norm_asst = re.sub(r"[^\w\s]", "", assistant_text.lower()).strip()
+    norm_user = re.sub(r"[^\w\s]", "", user_text.replace("%", " percent ").lower()).strip()
+    norm_asst = re.sub(r"[^\w\s]", "", assistant_text.replace("%", " percent ").lower()).strip()
 
     if not norm_user or not norm_asst:
         return False
-
-    # 1. Substring match check (handles full phrases or exact sentence fragments >= 8 chars)
-    if len(norm_user) >= 8 and norm_user in norm_asst:
-        return True
 
     user_tokens = norm_user.split()
     asst_tokens = norm_asst.split()
@@ -190,17 +204,38 @@ def is_acoustic_echo_of_assistant(user_text: str, assistant_text: str) -> bool:
     if not user_tokens or not asst_tokens:
         return False
 
-    # 2. Filter stop words and compute content-word overlap (requires overlap >= 0.60 across >= 2 words)
-    user_content_words = [w for w in user_tokens if w not in STOP_WORDS]
-    asst_content_words = set(w for w in asst_tokens if w not in STOP_WORDS)
+    if is_reminder is None:
+        is_reminder_intent = bool(re.search(r"\b(remind|reminder|alarm|timer|yad|yaad)\b", norm_user))
+    else:
+        is_reminder_intent = is_reminder
 
-    if len(user_content_words) >= 2:
-        overlap = sum(1 for w in user_content_words if w in asst_content_words) / len(user_content_words)
-        if overlap >= 0.60:
+    # Single-token tail protection using EXACT set membership in asst_tokens (excluding common stop words)
+    if len(user_tokens) == 1:
+        token = user_tokens[0]
+        if token in asst_tokens and token not in STOP_WORDS:
+            return True
+        return False
+
+    # 1. Exact full-phrase match for reminders, or substring match for general queries (>= 8 chars)
+    if is_reminder_intent:
+        if norm_user == norm_asst:
+            return True
+    else:
+        if len(norm_user) >= 8 and norm_user in norm_asst:
             return True
 
-    # 3. Check if any consecutive 3-gram from user tokens exists in normalized assistant text
-    if len(user_tokens) >= 3:
+    # 2. Filter stop words and compute content-word overlap (requires overlap >= 0.60 across >= 2 words)
+    if not is_reminder_intent:
+        user_content_words = [w for w in user_tokens if w not in STOP_WORDS]
+        asst_content_words = set(w for w in asst_tokens if w not in STOP_WORDS)
+
+        if len(user_content_words) >= 2:
+            overlap = sum(1 for w in user_content_words if w in asst_content_words) / len(user_content_words)
+            if overlap >= 0.60:
+                return True
+
+    # 3. Check if any consecutive 3-gram from user tokens exists in normalized assistant text (bypassed for reminders)
+    if not is_reminder_intent and len(user_tokens) >= 3:
         for i in range(len(user_tokens) - 2):
             trigram = " ".join(user_tokens[i : i + 3])
             if trigram in norm_asst:
@@ -350,7 +385,8 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
         # 2. Lexical Echo Cancellation Guard for LLM queries: filter acoustic speaker feedback within 30s
         now = time.monotonic()
         if is_voice and (now - last_assistant_speech["timestamp"] <= 30.0):
-            if is_acoustic_echo_of_assistant(clean_text, last_assistant_speech["text"]):
+            is_reminder_intent = bool(re.search(r"\b(remind|reminder|alarm|timer|yad|yaad)\b", clean_text.lower()))
+            if is_acoustic_echo_of_assistant(clean_text, last_assistant_speech["text"], is_reminder=is_reminder_intent):
                 logger.warning(
                     f"Discarded acoustic speaker echo matching assistant's own utterance: '{clean_text}'"
                 )
@@ -438,10 +474,12 @@ async def lifespan(app: FastAPI):
     reminders.start_reminder_scheduler(
         broadcast_callback=manager.broadcast_reminder_alert_threadsafe
     )
+    system_health.start_health_monitor()
 
     logger.info("Kairo FastAPI Server initialized and ready.")
     yield
     logger.info("Shutting down Kairo server...")
+    system_health.shutdown_health_monitor()
     reminders.shutdown_reminder_scheduler()
     tts_worker.shutdown()
 

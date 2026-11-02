@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 6 (System Bridges & OS Integration)
-- **Last Completed Task:** Task 6.1: Windows Native Toast Notification Bridge
+- **Last Completed Task:** Task 6.2: Battery, Power & System Health Guard
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -180,6 +180,81 @@
     - Registered `send_toast` and `notify` into `DIRECT_TOOL_REGISTRY` and wired fast-path intent router patterns.
   - Verification:
     - `server/test_multimodal_vad.py`: Test Suite 8 upgraded to verify `HAS_WINOTIFY is True`, primary engine `winotify`, Start Menu AUMID shortcut existence, sub-50ms dispatch latency (0.032ms), and 3-burst queue debouncing without deadlock (0.01ms). All 8 production test suites passed with exit code 0.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+- **2026-11-01:** Task 6.2: Battery, Power & System Health Guard:
+  - `server/requirements.txt`:
+    - Added `psutil>=5.9.8` (psutil 7.2.2 verified operational).
+  - `server/tools/system_health.py`:
+    - Implemented `get_battery_status()` extracting percent, charging status, and remaining time with clean natural language messages and graceful desktop AC fallback.
+    - Implemented `get_system_metrics()` capturing CPU utilization, RAM usage, available memory, and battery snapshot.
+    - Implemented `HealthMonitorDaemon` background worker thread (`Kairo-Health-Monitor`) polling every 60s with state hysteresis:
+      * Low battery (<20% unplugged): single toast and vocal warning.
+      * Critical battery (<10% unplugged): urgent toast and critical vocal warning.
+      * Overcharge (>=95% plugged): gentle toast reminder to unplug for battery longevity.
+      * Prevents repeated alert spam while laptop remains in a given state.
+  - `server/main.py`:
+    - Registered `get_battery` and `system_status` in `DIRECT_TOOL_REGISTRY`.
+    - Wired `system_health.start_health_monitor()` and `system_health.shutdown_health_monitor()` into FastAPI `lifespan`.
+    - Added fast-path intent router rule 9 for battery and system status in English and Hinglish (`"battery"`, `"battery status"`, `"charge kitna hai"`, `"kitna charge hai"`, `"laptop charge"`, `"system status"`).
+  - `server/core/llm.py`:
+    - Added tool schemas for `get_battery_status` and `get_system_metrics` in `KAIRO_TOOLS` and wired them to `TOOL_REGISTRY`.
+  - Verification:
+    - `server/test_system_health.py`: All 5 test suites passed (telemetry extraction, system metrics, state hysteresis transitions, fast-path intent router matching across English/Hinglish, and daemon thread lifecycle).
+    - `server/test_multimodal_vad.py`: All 8 production audio, VAD, barge-in, router, and toast suites passed with exit code 0.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+- **2026-11-01:** Task 6.2 Production Bugfix: Balanced Calibration & Import Normalization:
+  - `server/main.py` & `server/tools/system_health.py`:
+    - Injected path anchoring before importing project modules to normalize imports across direct execution, subpackages, and test harnesses. Fixed 3-level parent resolution (`.parent.parent.parent`) when `"tools"` in `__file__` so `PROJECT_ROOT` cleanly resolves to repo root and `SERVER_DIR` to `server/`.
+    - Added package-safe fallback imports (`try: from core... except ModuleNotFoundError: from server.core...`) in `server/tools/system_health.py`.
+  - `server/config.py` & `server/core/stt.py`:
+    - Calibrated barge-in defaults: `BARGE_IN_RMS_MIN = 850.0`, `BARGE_IN_RMS_THRESHOLD = 850.0`, `BARGE_IN_FRAMES_REQUIRED = 4` (~128ms).
+    - Updated speaker bleed multiplier to `1.65x` (`max(BARGE_IN_RMS_MIN, _speaker_bleed_rms * 1.65)`), eliminating self-interrupts at 40-50% speaker volume while remaining sensitive to deliberate conversational speech.
+  - `server/main.py` (`is_acoustic_echo_of_assistant`):
+    - Added single-token tail protection using EXACT set membership in `asst_tokens` (excluding common stop words) evaluated *before* phrase substring match, preventing substring false drops of legitimate single words (e.g. 'no' from 'notification', 'charging' from 'discharging') while reliably catching true single-word echoes ('percent', 'charging' when verbatim).
+  - `server/tools/system_health.py` (`get_system_metrics`):
+    - Rounded CPU, RAM, and available memory to clean integers for natural SAPI spoken cadence (`"CPU is at {round(cpu_pct)}%, RAM is at {round(ram_pct)}% with {round(ram_avail_gb)}GB available. {bat['message']}"`).
+  - `task_6_2_bugfix_plan.md`:
+    - Documented balanced specifications, verification matrix, and architecture rationale.
+  - `server/main.py` (Fast-Path Volume Intent Router):
+    - Expanded volume regex `vol_match = re.search(r"\b(?:set\s*(?:the\s+|system\s+|master\s+|sound\s+)?volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)` to match volume commands containing qualifiers like "set system volume to 40", resolving an `AssertionError` in `test_phase2.py` where requests were incorrectly routed to the LLM.
+  - Verification:
+    - `server/test_system_health.py`: Passed all 5 test suites including clean integer spoken audio formatting assertions.
+    - `server/test_multimodal_vad.py`: Passed all 8 production test suites with updated barge-in calibration (850 RMS, 4 frames, 1.65x multiplier), exact single-token echo tests ('percent' -> True, 'no' -> False), single-word >=8 char false-match prevention ('charging' -> False for 'discharging'), and fast-path volume qualifiers.
+    - `server/test_phase2.py`: All Phase 2 OS control, Groq LLM tool calling, Groq Whisper STT, and WebSocket E2E verification checks passed cleanly.
+    - `server/test_phase3.py`: All Phase 3 Universal file reader, SQLite WAL history, timezone awareness, APScheduler triggers, and REST/WebSocket E2E checks passed cleanly with 0 database residue.
+    - `server/test_tts.py`: All 5 SAPI TTS, lock screen signature, screenshot feedback, and rapid interruption stress tests passed cleanly.
+    - `npm --prefix client run build`: Bundled production client assets with 0 errors.
+- **2026-11-02:** Task 6.3: Live Hardware Video Testing Hardening & Acoustic Calibration:
+  - `server/config.py`:
+    - Elevated `BARGE_IN_RMS_MIN = 1100.0` and `BARGE_IN_RMS_THRESHOLD = 1100.0`, preventing self-interrupts from 1054.2 RMS spikes observed on loud SAPI syllables ('TWENTY', 'PERCENT') at 46% laptop volume, while preserving user voice sensitivity (1300-2500+ RMS). Retained `BARGE_IN_FRAMES_REQUIRED = 4`.
+  - `server/tools/system_health.py`:
+    - Formatted `get_system_metrics()` to open with continuous vocal power: `msg = f"System status report: CPU is at {round(cpu_pct)}%, RAM is at {round(ram_pct)}% with {round(ram_avail_gb)}GB available. {bat['message']}"`. This ensures robust speaker bleed calibration during the 800ms grace window.
+  - `server/main.py` (`is_acoustic_echo_of_assistant` & `handle_user_command`):
+    - Hardened reminder echo cancellation: when `is_reminder_intent` is True (`remind`, `reminder`, `alarm`, `timer`, `yad`, `yaad`), exact substring matching (`len >= 8`) and 3-gram matching remain fully active to drop verbatim assistant reminder feedback, while ONLY the fuzzy 60% content-word overlap check is bypassed. This prevents genuine follow-up commands like "This time set the reminder for 10 seconds" from being falsely discarded while guarding against infinite echo loops.
+  - `server/core/stt.py`:
+    - Expanded `WHISPER_HALLUCINATIONS` blacklist with silence mistranscriptions: `"who's live"`, `"who's live."`, `"who is live"`, `"23%."`, `"23%"`.
+  - Verification:
+    - `server/test_system_health.py`: 5/5 test suites passed.
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed including 1100.0 RMS barge-in calibration, all 17 Whisper hallucination cases, and hardened reminder echo bypass assertions.
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+- **2026-11-02:** Task 6.4: Acoustic Barge-In RMS Cushion & Reminder 3-Gram Echo Fix:
+  - `server/config.py`:
+    - Elevated `BARGE_IN_RMS_MIN = 1250.0`, `BARGE_IN_RMS_THRESHOLD = 1250.0`, and `BARGE_IN_FRAMES_REQUIRED = 5` (~160ms), successfully absorbing 1114.5 RMS TTS syllable spikes observed at 46% volume.
+  - `server/tools/system_health.py`:
+    - Replaced literal '%' with the spoken word 'percent' (`{round(cpu_pct)} percent`, `{round(ram_pct)} percent`) in `get_system_metrics()`.
+  - `server/main.py` (`is_acoustic_echo_of_assistant`):
+    - Normalized '%' to ' percent ' in user and assistant text before punctuation stripping, ensuring consistent phonetic matching.
+    - Wrapped the 3-gram echo check inside `if not is_reminder_intent:`, ensuring follow-up reminder commands (e.g. "This time set a reminder for 10 seconds to drink water") are not dropped due to shared context phrases like "to drink water".
+    - Enforced exact full-phrase matching (`norm_user == norm_asst`) for reminders to prevent verbatim speaker echo loops.
+  - Verification:
+    - `server/test_system_health.py`: 5/5 test suites passed.
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed (1250 RMS, 5 frames, 3-gram reminder bypass, exact full-phrase loop drop, and % normalization).
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
     - `npm --prefix client run build`: 0 TypeScript errors.
 
 ## Known Environment Notes (Windows)

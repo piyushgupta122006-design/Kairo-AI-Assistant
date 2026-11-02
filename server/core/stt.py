@@ -28,6 +28,11 @@ WHISPER_HALLUCINATIONS = {
     ".",
     "...",
     "subtitles by the amara.org community",
+    "who's live",
+    "who's live.",
+    "who is live",
+    "23%.",
+    "23%",
 }
 
 
@@ -225,7 +230,7 @@ class STTRecorder:
             self._speaker_bleed_rms = self._speaker_bleed_rms * 0.995
 
         # After grace window: require signal above speaker bleed + vocal band ratio
-        barge_threshold = max(settings.BARGE_IN_RMS_MIN, self._speaker_bleed_rms * 1.35)
+        barge_threshold = max(settings.BARGE_IN_RMS_MIN, self._speaker_bleed_rms * 1.65)
         is_barge_in = (rms >= barge_threshold) and (voice_ratio >= settings.BARGE_IN_VOICE_RATIO_THRESHOLD)
 
         if is_barge_in:

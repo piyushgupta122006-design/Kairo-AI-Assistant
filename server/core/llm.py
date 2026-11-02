@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from config import settings
 from core import memory_db
-from tools import os_control, reminders
+from tools import os_control, reminders, system_health
 
 logger = logging.getLogger("kairo.llm")
 
@@ -144,6 +144,28 @@ KAIRO_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_battery_status",
+            "description": "Check current battery percentage, charging state, and remaining runtime.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_system_metrics",
+            "description": "Check current CPU usage, RAM utilization, and system health snapshot.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
 ]
 
 TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
@@ -154,6 +176,8 @@ TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "launch_app": os_control.launch_app,
     "create_reminder": reminders.create_reminder_tool,
     "list_reminders": reminders.list_reminders_tool,
+    "get_battery_status": system_health.battery_status_tool,
+    "get_system_metrics": system_health.system_metrics_tool,
 }
 
 SYSTEM_PROMPT = """You are Kairo, a local-first desktop AI assistant and OS automation command engine for Windows.

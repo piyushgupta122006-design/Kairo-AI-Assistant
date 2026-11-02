@@ -212,9 +212,9 @@ def test_calibrated_barge_in_and_speaker_bleed():
     print("\n--- [TEST 3/7] Calibrated Barge-In & Speaker-Bleed Calibration ---")
     
     assert settings.BARGE_IN_GRACE_MS == 800, f"Expected BARGE_IN_GRACE_MS=800, got {settings.BARGE_IN_GRACE_MS}"
-    assert settings.BARGE_IN_FRAMES_REQUIRED == 3, f"Expected BARGE_IN_FRAMES_REQUIRED=3, got {settings.BARGE_IN_FRAMES_REQUIRED}"
-    assert settings.BARGE_IN_RMS_MIN == 650.0, f"Expected BARGE_IN_RMS_MIN=650.0, got {settings.BARGE_IN_RMS_MIN}"
-    assert settings.BARGE_IN_RMS_THRESHOLD == 650.0, f"Expected BARGE_IN_RMS_THRESHOLD=650.0, got {settings.BARGE_IN_RMS_THRESHOLD}"
+    assert settings.BARGE_IN_FRAMES_REQUIRED == 5, f"Expected BARGE_IN_FRAMES_REQUIRED=5, got {settings.BARGE_IN_FRAMES_REQUIRED}"
+    assert settings.BARGE_IN_RMS_MIN == 1250.0, f"Expected BARGE_IN_RMS_MIN=1250.0, got {settings.BARGE_IN_RMS_MIN}"
+    assert settings.BARGE_IN_RMS_THRESHOLD == 1250.0, f"Expected BARGE_IN_RMS_THRESHOLD=1250.0, got {settings.BARGE_IN_RMS_THRESHOLD}"
     assert settings.BARGE_IN_VOICE_RATIO_THRESHOLD == 0.65, f"Expected BARGE_IN_VOICE_RATIO_THRESHOLD=0.65, got {settings.BARGE_IN_VOICE_RATIO_THRESHOLD}"
 
     # Simulate speaker bleed measurement during 800ms grace window
@@ -235,35 +235,43 @@ def test_calibrated_barge_in_and_speaker_bleed():
         recorder._speaker_bleed_rms = 300.0
         recorder._barge_in_frame_count = 0
 
-    # Speaker audio frame of 400 RMS (below BARGE_IN_RMS_MIN 650.0) -> must NOT trigger
-    recorder._handle_barge_in(rms=400.0, voice_ratio=0.70)
+    # Speaker audio frame of 1100 RMS (below BARGE_IN_RMS_MIN 1250.0) -> must NOT trigger
+    recorder._handle_barge_in(rms=1100.0, voice_ratio=0.70)
     assert recorder._barge_in_frame_count == 0, "Speaker audio below BARGE_IN_RMS_MIN should not increment barge-in frame count"
     assert recorder._mode == "BARGE_IN_MONITOR"
 
-    # Multiplier rejection test: with high speaker bleed (e.g. 550 RMS), threshold = 550 * 1.35 = 742.5
+    # Multiplier rejection test: with high speaker bleed (e.g. 800 RMS), threshold = max(1250.0, 800 * 1.65) = 1320.0
     with recorder._lock:
-        recorder._speaker_bleed_rms = 550.0
+        recorder._speaker_bleed_rms = 800.0
         recorder._barge_in_frame_count = 0
-    recorder._handle_barge_in(rms=700.0, voice_ratio=0.80)
-    assert recorder._barge_in_frame_count == 0, "RMS 700.0 should be rejected by 550 * 1.35 = 742.5 threshold"
+    recorder._handle_barge_in(rms=1280.0, voice_ratio=0.80)
+    assert recorder._barge_in_frame_count == 0, "RMS 1280.0 should be rejected by 800 * 1.65 = 1320.0 threshold"
 
-    # Conversational barge-in trigger test: 3 consecutive frames of user speech (RMS 750 >= 650, ratio 0.80 >= 0.65)
+    # Conversational barge-in trigger test: 5 consecutive frames of user speech (RMS 1400 >= 1250, ratio 0.80 >= 0.65)
     with recorder._lock:
-        recorder._speaker_bleed_rms = 300.0  # Threshold = max(650.0, 300 * 1.35) = 650.0
+        recorder._speaker_bleed_rms = 300.0  # Threshold = max(1250.0, 300 * 1.65) = 1250.0
         recorder._barge_in_frame_count = 0
     # Frame 1
-    recorder._handle_barge_in(rms=750.0, voice_ratio=0.80)
+    recorder._handle_barge_in(rms=1400.0, voice_ratio=0.80)
     assert recorder._barge_in_frame_count == 1, "Frame 1 should advance barge-in frame count to 1"
     assert recorder._mode == "BARGE_IN_MONITOR"
     # Frame 2
-    recorder._handle_barge_in(rms=750.0, voice_ratio=0.80)
+    recorder._handle_barge_in(rms=1400.0, voice_ratio=0.80)
     assert recorder._barge_in_frame_count == 2, "Frame 2 should advance barge-in frame count to 2"
     assert recorder._mode == "BARGE_IN_MONITOR"
-    # Frame 3 (reaches BARGE_IN_FRAMES_REQUIRED == 3 -> switches to LISTENING)
-    recorder._handle_barge_in(rms=750.0, voice_ratio=0.80)
-    assert recorder._mode == "LISTENING", "Mode should transition to LISTENING on 3rd barge-in frame"
+    # Frame 3
+    recorder._handle_barge_in(rms=1400.0, voice_ratio=0.80)
+    assert recorder._barge_in_frame_count == 3, "Frame 3 should advance barge-in frame count to 3"
+    assert recorder._mode == "BARGE_IN_MONITOR"
+    # Frame 4
+    recorder._handle_barge_in(rms=1400.0, voice_ratio=0.80)
+    assert recorder._barge_in_frame_count == 4, "Frame 4 should advance barge-in frame count to 4"
+    assert recorder._mode == "BARGE_IN_MONITOR"
+    # Frame 5 (reaches BARGE_IN_FRAMES_REQUIRED == 5 -> switches to LISTENING)
+    recorder._handle_barge_in(rms=1400.0, voice_ratio=0.80)
+    assert recorder._mode == "LISTENING", "Mode should transition to LISTENING on 5th barge-in frame"
     assert recorder._barge_in_frame_count == 0, "Frame count should reset to 0 on mode transition"
-    print("  [OK] Conversational barge-in verified: 3 frames >= 650.0 RMS cleanly transition to LISTENING.")
+    print("  [OK] Conversational barge-in verified: 5 frames >= 1250.0 RMS cleanly transition to LISTENING.")
 
     # Audio continuity on stop_barge_in_monitor
     with recorder._lock:
@@ -286,6 +294,11 @@ def test_whisper_hallucination_filter():
         (".", None),
         ("...", None),
         ("subtitles by the amara.org community", None),
+        ("who's live", None),
+        ("who's live.", None),
+        ("who is live", None),
+        ("23%.", None),
+        ("23%", None),
         ("a", None),  # Under 2 characters
         ("lock screen", "lock screen"),  # Legitimate command
         ("set volume to 50", "set volume to 50"),  # Legitimate command
@@ -353,6 +366,8 @@ def test_negation_safe_and_app_launch_router():
     assert parse_imperative_os_command("mute") == {"tool": "mute_volume", "args": {"state": None}}
     assert parse_imperative_os_command("awaaz band") == {"tool": "mute_volume", "args": {"state": None}}
     assert parse_imperative_os_command("set volume to 60") == {"tool": "set_volume", "args": {"level": 60}}
+    assert parse_imperative_os_command("set system volume to 40") == {"tool": "set_volume", "args": {"level": 40}}
+    assert parse_imperative_os_command("set master volume to 50") == {"tool": "set_volume", "args": {"level": 50}}
     assert parse_imperative_os_command("volume 80") == {"tool": "set_volume", "args": {"level": 80}}
     print("  [OK] Fast-path Screen Lock, Screenshot, Mute, and Volume Set verified.")
 
@@ -460,6 +475,54 @@ def test_lexical_echo_cancellation_and_preroll_isolation():
             f"False negative: Speaker echo phrase '{echo}' was NOT detected as echo!"
         )
     print(f"  [OK] Acoustic echo detection verified: {len(echo_phrases)} echo phrases successfully identified.")
+
+    # Exact single-token echo protection vs substring false-drop test
+    asst_with_notification = "Battery is at 99 percent and sending notification"
+    assert is_acoustic_echo_of_assistant("percent", asst_with_notification), (
+        "Exact single-token echo 'percent' must be detected as True"
+    )
+    assert not is_acoustic_echo_of_assistant("no", asst_with_notification), (
+        "Word 'no' must NOT be flagged as echo just because it is a substring of 'notification'"
+    )
+    asst_discharging = "Battery is discharging"
+    assert not is_acoustic_echo_of_assistant("charging", asst_discharging), (
+        "Word 'charging' (8 chars) must NOT be flagged as echo just because it is a substring of 'discharging'"
+    )
+    assert not is_acoustic_echo_of_assistant("in", asst_discharging), (
+        "Word 'in' must NOT be flagged as echo just because it is a substring of 'discharging'"
+    )
+    assert is_acoustic_echo_of_assistant("charging", "Battery is charging"), (
+        "Exact word 'charging' must be detected as echo when present in assistant tokens"
+    )
+    print("  [OK] Exact single-token echo guard verified ('percent' -> True, 'no' -> False, 'charging' -> False for 'discharging').")
+
+    # Hardened reminder echo bypass vs. speaker bleed drop
+    asst_reminder = "Reminder set to drink water in 5 seconds"
+    follow_up_with_3gram = "This time set a reminder for 10 seconds to drink water"
+    assert not is_acoustic_echo_of_assistant(follow_up_with_3gram, asst_reminder), (
+        "Follow-up reminder command with shared 3-gram 'to drink water' must NOT be flagged as echo"
+    )
+    assert not is_acoustic_echo_of_assistant("This time set the reminder for 10 seconds", asst_reminder), (
+        "Follow-up reminder command must NOT be flagged as echo even though content words overlap >= 60%"
+    )
+    assert not is_acoustic_echo_of_assistant("set reminder for 10 seconds", asst_reminder), (
+        "New reminder command must NOT be flagged as echo"
+    )
+    assert is_acoustic_echo_of_assistant("Reminder set to drink water in 5 seconds", asst_reminder), (
+        "Exact leaked assistant reminder speech MUST be dropped as echo via full-phrase match"
+    )
+    # General non-reminder command STILL drops on 3-gram match:
+    asst_general = "I have opened the terminal window for you"
+    assert is_acoustic_echo_of_assistant("terminal window for", asst_general), (
+        "Non-reminder phrase matching 3-gram must still be dropped as echo"
+    )
+    # % to percent normalization echo match test:
+    asst_pct = "System status report: CPU is at 20%"
+    user_pct = "System status report: CPU is at 20 percent"
+    assert is_acoustic_echo_of_assistant(user_pct, asst_pct), (
+        "Literal % in assistant text and 'percent' in user speech must normalize and match as echo"
+    )
+    print("  [OK] Hardened reminder echo guard verified (3-grams bypassed for reminders, verbatim bleed dropped, % normalized).")
 
     # 2. Pre-roll ring buffer isolation during BARGE_IN_MONITOR
     recorder = STTRecorder()
@@ -581,6 +644,8 @@ def test_native_windows_toast_notification():
     # 2. Direct tool registry integration
     assert "send_toast" in DIRECT_TOOL_REGISTRY, "send_toast must be registered in DIRECT_TOOL_REGISTRY"
     assert "notify" in DIRECT_TOOL_REGISTRY, "notify must be registered in DIRECT_TOOL_REGISTRY"
+    assert "get_battery" in DIRECT_TOOL_REGISTRY, "get_battery must be registered in DIRECT_TOOL_REGISTRY"
+    assert "system_status" in DIRECT_TOOL_REGISTRY, "system_status must be registered in DIRECT_TOOL_REGISTRY"
     
     # 3. Fast-path intent router patterns
     matched_test = parse_imperative_os_command("test notification")
