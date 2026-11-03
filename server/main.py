@@ -392,7 +392,7 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
 
                     def on_complete() -> None:
                         stt_recorder.stop_barge_in_monitor()
-                        if manager.current_state == "SPEAKING":
+                        if not stt_recorder.speech_detected or manager.current_state == "SPEAKING":
                             manager.set_state_threadsafe("IDLE")
 
                     tts_worker.speak(detail, on_start=on_start, on_complete=on_complete)
@@ -446,7 +446,7 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
 
             def on_complete() -> None:
                 stt_recorder.stop_barge_in_monitor()
-                if manager.current_state == "SPEAKING":
+                if not stt_recorder.speech_detected or manager.current_state == "SPEAKING":
                     manager.set_state_threadsafe("IDLE")
 
             tts_worker.speak(result.text, on_start=on_start, on_complete=on_complete)

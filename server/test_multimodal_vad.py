@@ -273,12 +273,22 @@ def test_calibrated_barge_in_and_speaker_bleed():
     assert recorder._barge_in_frame_count == 0, "Frame count should reset to 0 on mode transition"
     print("  [OK] Conversational barge-in verified: 5 frames >= 1250.0 RMS cleanly transition to LISTENING.")
 
-    # Audio continuity on stop_barge_in_monitor
+    # Audio continuity and ghost barge-in protection on stop_barge_in_monitor
+    # Case A: Ghost barge-in lockout (mode is LISTENING but no speech detected)
     with recorder._lock:
         recorder._mode = "LISTENING"
+        recorder._speech_detected = False
     recorder.stop_barge_in_monitor()
-    assert recorder._mode == "LISTENING", "stop_barge_in_monitor must NOT close stream if mode is LISTENING"
-    print("  [OK] Audio continuity preserved: active listening stream protected on barge-in.")
+    assert recorder._mode == "OFF", "stop_barge_in_monitor must force mode to OFF on ghost barge-in (no speech detected)"
+    print("  [OK] Ghost barge-in lockout verified: unconfirmed listening stream cleanly reset to OFF.")
+
+    # Case B: Genuine barge-in audio continuity (mode is LISTENING and speech was detected)
+    with recorder._lock:
+        recorder._mode = "LISTENING"
+        recorder._speech_detected = True
+    recorder.stop_barge_in_monitor()
+    assert recorder._mode == "LISTENING", "stop_barge_in_monitor must preserve active stream when speech_detected is True"
+    print("  [OK] Audio continuity preserved: active listening stream protected on genuine barge-in.")
 
 
 def test_whisper_hallucination_filter():

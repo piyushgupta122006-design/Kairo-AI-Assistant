@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 6 (System Bridges & OS Integration)
-- **Last Completed Task:** Task 6.7: Decouple Telemetry Metrics (Granular CPU & RAM Tools and Fast-Path Routing)
+- **Last Completed Task:** Task 6.8.1: Ghost Barge-In Speech-Tail Reverb Lockout
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -330,6 +330,27 @@
   - Verification:
     - `server/test_system_health.py`: 5/5 test suites passed.
     - `server/test_multimodal_vad.py`: 8/8 test suites passed.
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+
+- **2026-11-03:** Task 6.8.1: Ghost Barge-In Speech-Tail Reverb Lockout:
+  - `server/core/stt.py`:
+    - Added `_tts_speech_end_time` and `_barge_in_lockout_ms: float = 200.0` in `STTRecorder.__init__()`.
+    - Added threadsafe `@property def speech_detected(self) -> bool`.
+    - Guarded `_handle_barge_in()` against triggering during active acoustic drain/lockout windows (`if time.monotonic() < self._barge_in_drain_until: return`).
+    - Hardened `stop_barge_in_monitor()`:
+      * If `self._mode == "BARGE_IN_MONITOR"`, sets `_mode = "OFF"` and closes stream.
+      * If `self._mode == "LISTENING"` and `not self._speech_detected` (false ghost barge-in caused by TTS speech-tail reverberation), forces `_mode = "OFF"`, purges `self._buffer`, and closes stream.
+      * Engages a 200ms acoustic lockout timer `self._barge_in_drain_until = time.monotonic() + 0.20` upon TTS completion to reject lingering room reflections.
+  - `server/main.py`:
+    - In both TTS `on_complete` callbacks, checked `stt_recorder.speech_detected`; if False or if assistant was in `SPEAKING` state, strictly broadcasts `IDLE` state to reset the UI.
+  - `server/test_multimodal_vad.py`:
+    - Verified `stop_barge_in_monitor()` forces mode to `OFF` when `speech_detected == False`, and preserves `LISTENING` mode when `speech_detected == True`.
+  - Verification:
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed.
+    - `server/test_system_health.py`: 5/5 test suites passed.
     - `server/test_phase2.py`: All checks passed.
     - `server/test_phase3.py`: All checks passed with 0 database residue.
     - `server/test_tts.py`: All checks passed.

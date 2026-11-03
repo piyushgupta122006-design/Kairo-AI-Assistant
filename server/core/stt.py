@@ -101,6 +101,8 @@ class STTRecorder:
         self._barge_in_frame_count: int = 0
         self._speaker_bleed_rms: float = 0.0
         self._barge_in_drain_until: float = 0.0
+        self._tts_speech_end_time: float = 0.0
+        self._barge_in_lockout_ms: float = 200.0
 
         # Asyncio loop reference for threadsafe callbacks
         self._loop = None
@@ -220,6 +222,10 @@ class STTRecorder:
 
     def _handle_barge_in(self, rms: float, voice_ratio: float) -> None:
         """Called with _lock held."""
+        # Guard against triggering if within post-TTS acoustic lockout window
+        if time.monotonic() < self._barge_in_drain_until:
+            return
+
         grace_ms = settings.BARGE_IN_GRACE_MS
         frames_required = settings.BARGE_IN_FRAMES_REQUIRED
 
@@ -356,14 +362,30 @@ class STTRecorder:
     def stop_barge_in_monitor(self) -> None:
         """
         Stop barge-in monitoring and return to OFF mode.
-        If mode has already transitioned to LISTENING (via triggered barge-in),
-        leaves the active recording stream intact without dropping user audio.
+        If mode has transitioned to LISTENING:
+        - If genuine speech was already detected (self._speech_detected is True),
+          leaves the active recording stream intact without dropping user audio.
+        - If actual speech has NOT been detected (self._speech_detected is False),
+          treats this as a false speech-tail reverb trigger, cleanly forces
+          self._mode to 'OFF', clears the audio buffer, and closes the stream.
+        Engages a 200ms acoustic lockout timer to reject lingering room reflections.
         """
         should_close = False
         with self._lock:
+            self._barge_in_drain_until = time.monotonic() + (self._barge_in_lockout_ms / 1000.0)
+            self._tts_speech_end_time = time.monotonic()
+
             if self._mode == "BARGE_IN_MONITOR":
                 self._mode = "OFF"
                 should_close = True
+            elif self._mode == "LISTENING" and not self._speech_detected:
+                logger.info(
+                    "Ghost barge-in prevented: mode was LISTENING on TTS completion without confirmed speech. Forcing OFF."
+                )
+                self._mode = "OFF"
+                self._buffer.clear()
+                should_close = True
+
         if should_close:
             self._close_stream()
             logger.info("Barge-in monitor stopped.")
@@ -446,6 +468,11 @@ class STTRecorder:
     def is_recording(self) -> bool:
         with self._lock:
             return self._mode != "OFF"
+
+    @property
+    def speech_detected(self) -> bool:
+        with self._lock:
+            return self._speech_detected
 
 
 stt_recorder = STTRecorder()
