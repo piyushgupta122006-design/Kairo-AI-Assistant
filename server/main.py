@@ -77,6 +77,8 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
     "notify": notifications.send_toast_tool,
     "get_battery": system_health.battery_status_tool,
     "system_status": system_health.system_metrics_tool,
+    "get_cpu": system_health.cpu_status_tool,
+    "get_ram": system_health.ram_status_tool,
 }
 
 
@@ -98,16 +100,26 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b|\bexplain\b", clean):
         return None
 
-    # Battery & System Health Telemetry (handles 'tell me system status', 'system status?', 'cpu usage?', 'battery kitni hai?')
-    if re.search(r"\b(?:system\s*(?:status|health|metrics|state|report)|cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left))\b", clean):
+    # 2. Granular & Full System Telemetry
+    # CPU specific telemetry
+    if re.search(r"\b(?:cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:kitna\s+)?cpu\s*usage)\b", clean):
+        return {"tool": "get_cpu", "args": {}}
+
+    # RAM / Memory specific telemetry
+    if re.search(r"\b(?:(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left)|(?:kitna\s+)?(?:ram|memory)\s*usage)\b", clean):
+        return {"tool": "get_ram", "args": {}}
+
+    # Full System Telemetry (handles 'tell me system status', 'system status?', 'system stats', 'and the system set us')
+    if re.search(r"\b(?:system\s*(?:status|stats|state|set\s*us|health|metrics|report))\b", clean):
         return {"tool": "system_status", "args": {}}
 
+    # Battery Telemetry (handles 'battery status?', 'battery kitni hai?', 'laptop charge')
     if re.search(r"\b(?:battery(?:\s*(?:status|percentage|percent|level|kitni\s*hai|kya\s*hai|life|check))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge)\b", clean):
         if not re.search(r"\b(work|works|working|made|invented|type|types|history)\b", clean):
             return {"tool": "get_battery", "args": {}}
 
-    # 2. Informational question check — non-telemetry questions should route to LLM
-    if re.search(r"^(where|how|why|what|when|which|kahan|kaise|kyun|kya)\b|\?$", clean):
+    # 3. Informational question check — non-telemetry questions should route to LLM
+    if re.search(r"^(where|how|why|what|when|which|kahan|kaise|kyun|kya)\b", clean):
         return None
 
     # 3. Screen Lock: e.g. "lock screen", "lock the pc", "screen lock", "lock workstation"

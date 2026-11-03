@@ -166,6 +166,28 @@ KAIRO_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_cpu_status",
+            "description": "Check current CPU utilization percentage.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_ram_status",
+            "description": "Check current RAM memory utilization and available capacity in gigabytes.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
 ]
 
 TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
@@ -178,11 +200,13 @@ TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "list_reminders": reminders.list_reminders_tool,
     "get_battery_status": system_health.battery_status_tool,
     "get_system_metrics": system_health.system_metrics_tool,
+    "get_cpu_status": system_health.cpu_status_tool,
+    "get_ram_status": system_health.ram_status_tool,
 }
 
 SYSTEM_PROMPT = """You are Kairo, a local-first desktop AI assistant and OS automation command engine for Windows.
 You are concise, direct, and tactical.
-When the user requests an operating system action (volume change, mute, screenshot, app launch, screen lock), call the relevant tool.
+When the user requests an operating system action, call the exact tool function (volume change -> set_volume, mute -> mute_volume, screenshot -> take_screenshot, app launch -> launch_app, screen lock -> lock_screen, battery -> get_battery_status, CPU -> get_cpu_status, RAM -> get_ram_status, system metrics -> get_system_metrics).
 When the user requests a reminder or asks to be reminded, call create_reminder with title and delay_seconds or due_time.
 When the user asks to see their reminders, call list_reminders.
 After tools execute, confirm the action in one brief, natural sentence.
@@ -194,7 +218,7 @@ CONCISE SPOKEN RESPONSES:
 - SPOKEN NUMBERS & TELEMETRY: Always round CPU, RAM, memory, and battery percentages to whole integer numbers (e.g. '29 percent' instead of '28.7%'). Never output decimal percentages in spoken responses.
 
 CRITICAL TOOL CALLING RULES:
-- IMPERATIVE ACTION: When the user requests an action (e.g., 'lock screen', 'take screenshot', 'mute', 'set volume to X', 'open code'), call the tool function. NEVER respond claiming an action was completed without issuing the tool call.
+- IMPERATIVE ACTION: When the user requests an action, call the exact tool function in snake_case (e.g. set_volume, lock_screen, take_screenshot, mute_volume, launch_app). NEVER use spaces in tool names (use 'set_volume', NEVER 'set volume'). NEVER respond claiming an action was completed without issuing the tool call.
 - INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text.
 - STRICT TOOL CALL FORMAT: NEVER output raw XML tags, markdown blocks, or text prefixes like `<tool_call>` or `call:`. Strictly use the native API function calling structure."""
 

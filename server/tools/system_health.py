@@ -109,6 +109,58 @@ def battery_status_tool() -> Dict[str, Any]:
     return get_battery_status()
 
 
+def get_cpu_status() -> Dict[str, Any]:
+    """Retrieve current CPU load percentage."""
+    try:
+        cpu_pct = psutil.cpu_percent(interval=None)
+        msg = f"CPU is at {round(cpu_pct)} percent."
+        return {
+            "status": "success",
+            "cpu_percent": round(cpu_pct),
+            "message": msg,
+        }
+    except Exception as e:
+        logger.error(f"Error reading CPU status: {e}")
+        return {
+            "status": "error",
+            "cpu_percent": 0,
+            "message": f"Unable to read CPU status: {e}",
+        }
+
+
+def cpu_status_tool() -> Dict[str, Any]:
+    """Tool wrapper for CPU status."""
+    return get_cpu_status()
+
+
+def get_ram_status() -> Dict[str, Any]:
+    """Retrieve current RAM utilization and available capacity in gigabytes."""
+    try:
+        mem = psutil.virtual_memory()
+        ram_pct = mem.percent
+        ram_avail_gb = round(mem.available / (1024 ** 3), 1)
+        msg = f"RAM is at {round(ram_pct)} percent with {round(ram_avail_gb)}GB available."
+        return {
+            "status": "success",
+            "ram_percent": round(ram_pct),
+            "ram_available_gb": ram_avail_gb,
+            "message": msg,
+        }
+    except Exception as e:
+        logger.error(f"Error reading RAM status: {e}")
+        return {
+            "status": "error",
+            "ram_percent": 0,
+            "ram_available_gb": 0.0,
+            "message": f"Unable to read RAM status: {e}",
+        }
+
+
+def ram_status_tool() -> Dict[str, Any]:
+    """Tool wrapper for RAM status."""
+    return get_ram_status()
+
+
 def system_metrics_tool() -> Dict[str, Any]:
     """Tool wrapper for system metrics."""
     return get_system_metrics()

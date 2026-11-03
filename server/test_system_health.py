@@ -16,7 +16,13 @@ if str(SERVER_DIR) not in sys.path:
 
 from server.main import DIRECT_TOOL_REGISTRY, parse_imperative_os_command
 from server.tools import system_health
-from server.tools.system_health import HealthMonitorDaemon, get_battery_status, get_system_metrics
+from server.tools.system_health import (
+    HealthMonitorDaemon,
+    get_battery_status,
+    get_system_metrics,
+    get_cpu_status,
+    get_ram_status,
+)
 
 
 def test_battery_status_telemetry():
@@ -56,12 +62,30 @@ def test_system_metrics_telemetry():
     print(f"  -> System Metrics Snapshot: {metrics['message']}")
     print("  [OK] System metrics telemetry verified.")
 
+    # Granular CPU status verification
+    cpu_data = get_cpu_status()
+    assert cpu_data["status"] == "success"
+    assert "cpu_percent" in cpu_data
+    assert 0.0 <= cpu_data["cpu_percent"] <= 100.0
+    assert re.search(r"CPU is at \d+ percent\.", cpu_data["message"])
+    print(f"  -> Granular CPU Snapshot: {cpu_data['message']}")
+    print("  [OK] Granular CPU status verified.")
+
+    # Granular RAM status verification
+    ram_data = get_ram_status()
+    assert ram_data["status"] == "success"
+    assert "ram_percent" in ram_data
+    assert "ram_available_gb" in ram_data
+    assert 0.0 <= ram_data["ram_percent"] <= 100.0
+    assert ram_data["ram_available_gb"] > 0
+    assert re.search(r"RAM is at \d+ percent with \d+GB available\.", ram_data["message"])
+    print(f"  -> Granular RAM Snapshot: {ram_data['message']}")
+    print("  [OK] Granular RAM status verified.")
+
 
 def test_battery_guard_hysteresis_state_machine():
     print("[TEST 3/5] Testing autonomous guard hysteresis and anti-spam transitions...")
     daemon = HealthMonitorDaemon(poll_interval=100.0)
-
-    alerts_triggered = []
 
     # Mock dispatch functions to track invocations without actual speech / soundcard output
     orig_check = daemon._check_battery_state
@@ -133,7 +157,36 @@ def test_intent_router_patterns():
         res = parse_imperative_os_command(q)
         assert res is None, f"Query '{q}' should bypass to LLM, but got {res}"
 
-    # System metrics patterns
+    # CPU specific patterns
+    cpu_queries = [
+        "cpu usage",
+        "cpu usage?",
+        "tell me cpu usage",
+        "cpu utilization",
+        "cpu load",
+        "kitna cpu usage",
+    ]
+    for q in cpu_queries:
+        res = parse_imperative_os_command(q)
+        assert res is not None, f"Query '{q}' failed to match fast-path intent router"
+        assert res["tool"] == "get_cpu", f"Query '{q}' routed to '{res['tool']}', expected 'get_cpu'"
+
+    # RAM / Memory specific patterns
+    ram_queries = [
+        "ram usage",
+        "ram usage?",
+        "memory usage?",
+        "tell me ram usage",
+        "ram utilization",
+        "memory available",
+        "kitna ram usage",
+    ]
+    for q in ram_queries:
+        res = parse_imperative_os_command(q)
+        assert res is not None, f"Query '{q}' failed to match fast-path intent router"
+        assert res["tool"] == "get_ram", f"Query '{q}' routed to '{res['tool']}', expected 'get_ram'"
+
+    # Full system metrics patterns
     system_queries = [
         "system status",
         "system health",
@@ -141,9 +194,10 @@ def test_intent_router_patterns():
         "tell me system status",
         "system status?",
         "what is the system status?",
-        "cpu usage?",
-        "ram usage?",
-        "memory usage?",
+        "and the system set us",
+        "system set us?",
+        "system stats",
+        "and please tell me system status",
     ]
     for q in system_queries:
         res = parse_imperative_os_command(q)
@@ -153,12 +207,18 @@ def test_intent_router_patterns():
     # Tool registry verification
     assert "get_battery" in DIRECT_TOOL_REGISTRY, "get_battery must be in DIRECT_TOOL_REGISTRY"
     assert "system_status" in DIRECT_TOOL_REGISTRY, "system_status must be in DIRECT_TOOL_REGISTRY"
+    assert "get_cpu" in DIRECT_TOOL_REGISTRY, "get_cpu must be in DIRECT_TOOL_REGISTRY"
+    assert "get_ram" in DIRECT_TOOL_REGISTRY, "get_ram must be in DIRECT_TOOL_REGISTRY"
 
     # Direct execution check
     bat_res = DIRECT_TOOL_REGISTRY["get_battery"]()
     assert "message" in bat_res
     sys_res = DIRECT_TOOL_REGISTRY["system_status"]()
     assert "message" in sys_res
+    cpu_res = DIRECT_TOOL_REGISTRY["get_cpu"]()
+    assert cpu_res["status"] == "success" and "CPU is at" in cpu_res["message"]
+    ram_res = DIRECT_TOOL_REGISTRY["get_ram"]()
+    assert ram_res["status"] == "success" and "RAM is at" in ram_res["message"]
 
     print("  [OK] Fast-path intent router patterns and registry verified across English and Hinglish.")
 

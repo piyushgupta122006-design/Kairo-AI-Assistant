@@ -35,6 +35,11 @@ WHISPER_HALLUCINATIONS = {
     "23%",
 }
 
+# Whisper STT domain context biasing prompt to eliminate phonetic drift on assistant commands
+WHISPER_CONTEXT_PROMPT: str = (
+    "Kairo, system status, battery percentage, screenshot, reminder, volume, mute, lock screen, CPU, RAM, drink water."
+)
+
 
 def compute_voice_band_ratio(chunk: np.ndarray, sample_rate: int = 16000) -> float:
     """
@@ -309,7 +314,7 @@ class STTRecorder:
     ) -> None:
         """
         Switch to BARGE_IN_MONITOR mode. Listens for user speech while assistant is speaking.
-        Calibrates speaker bleed during first 500ms before monitoring.
+        Calibrates speaker bleed during first 800ms before monitoring.
         """
         import sounddevice as sd
 
@@ -421,6 +426,7 @@ class STTRecorder:
                 model=self.model,
                 language="en",
                 temperature=0.0,
+                prompt=WHISPER_CONTEXT_PROMPT,
             )
             raw_text = transcription.text.strip() if transcription.text else ""
             clean_check = raw_text.lower().strip()

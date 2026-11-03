@@ -17,7 +17,7 @@ if str(SERVER_DIR) not in sys.path:
 
 from server.config import settings
 from server.core.llm import SYSTEM_PROMPT, TOOL_REGISTRY, groq_brain
-from server.core.stt import STTRecorder, stt_recorder, compute_voice_band_ratio, WHISPER_HALLUCINATIONS
+from server.core.stt import STTRecorder, stt_recorder, compute_voice_band_ratio, WHISPER_HALLUCINATIONS, WHISPER_CONTEXT_PROMPT
 from server.core.tts import TTSWorker, tts_worker
 from server.main import (
     DIRECT_TOOL_REGISTRY,
@@ -314,6 +314,24 @@ def test_whisper_hallucination_filter():
 
     print(f"  [OK] All {len(test_cases)} Whisper hallucination test cases passed.")
 
+    # 2. Whisper Context Biasing Prompt Verification
+    import unittest.mock as mock
+
+    recorder = STTRecorder()
+    assert "system status" in WHISPER_CONTEXT_PROMPT
+    assert "battery percentage" in WHISPER_CONTEXT_PROMPT
+    assert "drink water" in WHISPER_CONTEXT_PROMPT
+
+    with mock.patch.object(recorder.client.audio.transcriptions, "create") as mock_create:
+        mock_create.return_value = mock.MagicMock(text="system status")
+        dummy_frames = [np.zeros(512, dtype=np.int16) for _ in range(32)]
+        res = recorder._finalize_and_transcribe(dummy_frames)
+        assert res == "system status"
+        assert mock_create.called, "transcriptions.create must be called"
+        kwargs = mock_create.call_args.kwargs
+        assert kwargs.get("prompt") == WHISPER_CONTEXT_PROMPT, f"Expected prompt={WHISPER_CONTEXT_PROMPT}, got {kwargs.get('prompt')}"
+    print("  [OK] Groq Whisper context biasing prompt injection verified.")
+
 
 def test_negation_safe_and_app_launch_router():
     print("\n--- [TEST 5/7] Negation Guard & App-Launch Fast-Path Intent Router ---")
@@ -386,13 +404,14 @@ def test_negation_safe_and_app_launch_router():
     print("  [OK] Informational questions and document queries correctly bypass fast-path to LLM.")
 
     # 4b. Telemetry questions route directly to fast-path tools
-    assert parse_imperative_os_command("cpu usage?") == {"tool": "system_status", "args": {}}
+    assert parse_imperative_os_command("cpu usage?") == {"tool": "get_cpu", "args": {}}
+    assert parse_imperative_os_command("ram usage?") == {"tool": "get_ram", "args": {}}
     assert parse_imperative_os_command("tell me system status") == {"tool": "system_status", "args": {}}
     assert parse_imperative_os_command("battery kitni hai?") == {"tool": "get_battery", "args": {}}
     print("  [OK] Telemetry queries with punctuation and questions route directly to fast-path tools.")
 
     # 5. DIRECT_TOOL_REGISTRY verification
-    for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume", "launch_app"]:
+    for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume", "launch_app", "get_cpu", "get_ram"]:
         assert tool_name in DIRECT_TOOL_REGISTRY, f"DIRECT_TOOL_REGISTRY missing {tool_name}"
     print("  [OK] DIRECT_TOOL_REGISTRY includes launch_app and all OS tools.")
 

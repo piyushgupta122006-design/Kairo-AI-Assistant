@@ -200,8 +200,8 @@ def test_selective_context_and_groq_tools():
     assert _should_inject_document_context("isko padho aur samjhao", file_ctx)
     print("[OK] English and Hinglish question triggers correctly inject document context")
 
-    # Test Groq create_reminder tool call
-    res = groq_brain.process_message("Remind me in 30 minutes to review the budget")
+    # Test Groq create_reminder tool call with isolated empty history
+    res = groq_brain.process_message("Remind me in 30 minutes to review the budget", history=[])
     print(f"Assistant response: {res.text}")
     print(f"Tool events: {res.tool_events}")
     assert any(e["tool"] == "create_reminder" for e in res.tool_events), f"Expected create_reminder tool, got {res.tool_events}"
@@ -257,9 +257,9 @@ async def verify_fastapi_e2e():
 
         doc_answered = False
         start_t = time.time()
-        while time.time() - start_t < 15:
+        while time.time() - start_t < 20:
             try:
-                msg = await asyncio.wait_for(ws.recv(), timeout=3.0)
+                msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
                 data = json.loads(msg)
                 if data.get("type") == "TRANSCRIPT" and data.get("payload", {}).get("role") == "assistant":
                     ans = data["payload"]["text"]
@@ -268,7 +268,7 @@ async def verify_fastapi_e2e():
                         doc_answered = True
                         break
             except asyncio.TimeoutError:
-                break
+                continue
 
         assert doc_answered, "Assistant did not answer document query using active context"
         print("[OK] Assistant answered document query using active context successfully")

@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 6 (System Bridges & OS Integration)
-- **Last Completed Task:** Task 6.2: Battery, Power & System Health Guard
+- **Last Completed Task:** Task 6.7: Decouple Telemetry Metrics (Granular CPU & RAM Tools and Fast-Path Routing)
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -273,6 +273,63 @@
   - Verification:
     - `server/test_system_health.py`: 5/5 test suites passed (added punctuation, conversational questions, and educational bypass assertions).
     - `server/test_multimodal_vad.py`: 8/8 test suites passed (added educational query bypass tests, punctuation telemetry routing checks, and system prompt rule assertions).
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+
+- **2026-11-03:** Task 6.6: Whisper STT Context Biasing & Phonetic Tolerance Hardening:
+  - `server/core/stt.py`:
+    - Defined `WHISPER_CONTEXT_PROMPT: str = "Kairo, system status, battery percentage, screenshot, reminder, volume, mute, lock screen, CPU, RAM, drink water."`.
+    - In `STTRecorder._finalize_and_transcribe(frames)`: passed `prompt=WHISPER_CONTEXT_PROMPT` to Groq Whisper STT API (`client.audio.transcriptions.create`), anchoring the decoder vocabulary to assistant commands and eliminating acoustic drift/hallucinations during low-energy speech tails (e.g. preventing "system status" from transcribing as "system set us").
+  - `server/main.py` (`parse_imperative_os_command`):
+    - Added phonetic slurs and common mishearings (`stats`, `set\s*us`) into the fast-path system telemetry regex:
+      `r"\b(?:system\s*(?:status|stats|state|set\s*us|health|metrics|report)|cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left))\b"`.
+    - Ensured queries with leading filler words ("and the system set us", "system set us?", "and please tell me system status") cleanly match the fast-path telemetry router with 0ms LLM latency.
+  - `server/test_system_health.py`:
+    - Added test assertions for `"and the system set us"`, `"system set us?"`, `"system stats"`, and `"and please tell me system status"` routing to `system_status`.
+  - `server/test_multimodal_vad.py`:
+    - Added unit test asserting `stt_recorder._finalize_and_transcribe()` injects `WHISPER_CONTEXT_PROMPT` into Groq Whisper STT API call kwargs.
+  - Verification:
+    - `server/test_system_health.py`: 5/5 test suites passed.
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed.
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+
+- **2026-11-03:** Task 6.7: Decouple Telemetry Metrics (Granular CPU & RAM Tools and Fast-Path Routing):
+  - `server/tools/system_health.py`:
+    - Implemented granular telemetry extraction functions `get_cpu_status()` and `get_ram_status()`.
+    - Formatted focused, single-purpose spoken messages (`"CPU is at {round(cpu_pct)} percent."`, `"RAM is at {round(ram_pct)} percent with {round(ram_avail_gb)}GB available."`).
+    - Added tool wrappers `cpu_status_tool()` and `ram_status_tool()`.
+    - Preserved `get_system_metrics()` and `system_metrics_tool()` for full concatenated system health reports.
+  - `server/main.py`:
+    - Registered `"get_cpu": system_health.cpu_status_tool` and `"get_ram": system_health.ram_status_tool` into `DIRECT_TOOL_REGISTRY`.
+    - Decoupled `parse_imperative_os_command()` into distinct priority branches:
+      * CPU: `r"\b(?:cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:kitna\s+)?cpu\s*usage)\b"` -> `get_cpu`
+      * RAM: `r"\b(?:(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left)|(?:kitna\s+)?(?:ram|memory)\s*usage)\b"` -> `get_ram`
+      * Full system: `r"\b(?:system\s*(?:status|stats|state|set\s*us|health|metrics|report))\b"` -> `system_status`
+      * Battery: `r"\b(?:battery(?:\s*(?:status|percentage|percent|level|kitni\s*hai|kya\s*hai|life|check))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge)\b"` -> `get_battery`
+    - Cleaned up redundant `|\?$` from informational questions regex.
+  - `server/core/llm.py`:
+    - Added `get_cpu_status` and `get_ram_status` schemas to `KAIRO_TOOLS` and wired to `TOOL_REGISTRY`.
+    - Clarified `SYSTEM_PROMPT` to explicitly require snake_case tool names without spaces (`set_volume`, `lock_screen`, etc.).
+  - `server/core/stt.py`:
+    - Updated stale docstring in `start_barge_in_monitor()` from 500ms to 800ms calibration grace window.
+  - `server/test_system_health.py`:
+    - Removed dead variable `alerts_triggered = []`.
+    - Added unit tests for `get_cpu_status()` and `get_ram_status()`.
+    - Updated fast-path router tests to assert `"cpu usage?"` -> `get_cpu` and `"ram usage?"` -> `get_ram`.
+  - `server/test_multimodal_vad.py`:
+    - Verified `"get_cpu"` and `"get_ram"` in `DIRECT_TOOL_REGISTRY`.
+    - Updated router test assertions to match decoupled tools.
+  - `server/test_phase3.py`:
+    - Added `history=[]` in reminder tool test to prevent dirty database chat history from polluting LLM inference.
+    - Extended WebSocket document query timeout with `continue` on `TimeoutError` to absorb transient network latency.
+  - Verification:
+    - `server/test_system_health.py`: 5/5 test suites passed.
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed.
     - `server/test_phase2.py`: All checks passed.
     - `server/test_phase3.py`: All checks passed with 0 database residue.
     - `server/test_tts.py`: All checks passed.
