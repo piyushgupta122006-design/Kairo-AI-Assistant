@@ -4,6 +4,7 @@ import re
 import sys
 import time
 from typing import Any, Dict
+import unittest.mock as mock
 
 # Ensure project root and server directory are on sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +54,8 @@ def test_system_metrics_telemetry():
     assert 0.0 <= metrics["cpu_percent"] <= 100.0
     assert 0.0 <= metrics["ram_percent"] <= 100.0
     assert metrics["ram_available_gb"] > 0
+    assert metrics["cpu_percent"] >= 0.5, f"Expected active CPU >= 0.5%, got {metrics['cpu_percent']}"
+    assert "CPU is at 0 percent" not in metrics["message"], f"Cold-start 0 percent defect in message: {metrics['message']}"
     assert "System status report: CPU is at" in metrics["message"], f"Expected 'System status report: CPU is at' in message, got '{metrics['message']}'"
     assert "percent, RAM is at" in metrics["message"], f"Expected 'percent, RAM is at' in message, got '{metrics['message']}'"
     assert "GB available." in metrics["message"], f"Expected 'GB available.' in message, got '{metrics['message']}'"
@@ -67,9 +70,11 @@ def test_system_metrics_telemetry():
     assert cpu_data["status"] == "success"
     assert "cpu_percent" in cpu_data
     assert 0.0 <= cpu_data["cpu_percent"] <= 100.0
+    assert cpu_data["cpu_percent"] >= 1, f"Expected active CPU >= 1 percent, got {cpu_data['cpu_percent']}"
+    assert cpu_data["message"] != "CPU is at 0 percent.", f"Cold-start 0 percent defect in CPU message: {cpu_data['message']}"
     assert re.search(r"CPU is at \d+ percent\.", cpu_data["message"])
     print(f"  -> Granular CPU Snapshot: {cpu_data['message']}")
-    print("  [OK] Granular CPU status verified.")
+    print("  [OK] Granular CPU status verified (non-zero baseline confirmed).")
 
     # Granular RAM status verification
     ram_data = get_ram_status()
@@ -81,6 +86,40 @@ def test_system_metrics_telemetry():
     assert re.search(r"RAM is at \d+ percent with \d+GB available\.", ram_data["message"])
     print(f"  -> Granular RAM Snapshot: {ram_data['message']}")
     print("  [OK] Granular RAM status verified.")
+
+    # Mock simulation of cold-start and sub-0.5% fallback to interval=0.1
+    # 1. Zero return (0.0) -> triggers fallback
+    with mock.patch("psutil.cpu_percent", side_effect=[0.0, 24.6]) as mock_cpu:
+        res = get_cpu_status()
+        assert res["cpu_percent"] == 25
+        assert res["message"] == "CPU is at 25 percent."
+        assert mock_cpu.call_count == 2
+        assert mock_cpu.call_args_list[0] == mock.call(interval=None)
+        assert mock_cpu.call_args_list[1] == mock.call(interval=0.1)
+
+    # 2. Sub-0.5% return (0.4) -> triggers fallback so active runtime never rounds to 0%
+    with mock.patch("psutil.cpu_percent", side_effect=[0.4, 18.2]) as mock_cpu_sub:
+        res_sub = get_cpu_status()
+        assert res_sub["cpu_percent"] == 18
+        assert res_sub["message"] == "CPU is at 18 percent."
+        assert mock_cpu_sub.call_count == 2
+        assert mock_cpu_sub.call_args_list[0] == mock.call(interval=None)
+        assert mock_cpu_sub.call_args_list[1] == mock.call(interval=0.1)
+
+    # 3. Normal return (15.0) -> does NOT trigger fallback (0ms latency preserved)
+    with mock.patch("psutil.cpu_percent", side_effect=[15.0]) as mock_cpu_normal:
+        res_norm = get_cpu_status()
+        assert res_norm["cpu_percent"] == 15
+        assert res_norm["message"] == "CPU is at 15 percent."
+        assert mock_cpu_normal.call_count == 1
+
+    # 4. System metrics zero-return fallback
+    with mock.patch("psutil.cpu_percent", side_effect=[0.0, 24.6]) as mock_cpu_sys:
+        res_sys = get_system_metrics()
+        assert res_sys["cpu_percent"] == 24.6
+        assert "CPU is at 25 percent" in res_sys["message"]
+        assert mock_cpu_sys.call_count == 2
+    print("  [OK] CPU cold-start (0.0) and sub-0.5% (0.4) fallback to interval=0.1 verified.")
 
 
 def test_battery_guard_hysteresis_state_machine():

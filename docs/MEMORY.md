@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 6 (System Bridges & OS Integration)
-- **Last Completed Task:** Task 6.8.1: Ghost Barge-In Speech-Tail Reverb Lockout
+- **Last Completed Task:** Task 6.8.2: CPU Cold-Start Telemetry Baseline
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -351,6 +351,22 @@
   - Verification:
     - `server/test_multimodal_vad.py`: 8/8 test suites passed.
     - `server/test_system_health.py`: 5/5 test suites passed.
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+
+- **2026-11-04:** Task 6.8.2: CPU Cold-Start Telemetry Baseline & Fallback:
+  - `server/tools/system_health.py`:
+    - Primed `psutil.cpu_percent(interval=None)` immediately at module load so the OS system CPU counter baseline begins tracking ticks at process start.
+    - In both `get_system_metrics()` and `get_cpu_status()`, added fallback logic: if `cpu_pct < 0.5` (which would evaluate/round to 0 percent in spoken output), takes an immediate 100ms sample `cpu_pct = psutil.cpu_percent(interval=0.1)`. Normal calls remain 0ms non-blocking (`interval=None`), while cold-start or sub-tick calls capture active runtime utilization and never report 0 percent.
+    - Primed baseline inside `start_health_monitor()` when FastAPI `lifespan` initiates.
+  - `server/test_system_health.py`:
+    - Asserted active system returns `metrics["cpu_percent"] >= 0.5` and `cpu_data["cpu_percent"] >= 1` with no `"CPU is at 0 percent"` messages.
+    - Added unit tests with `unittest.mock.patch` validating cold-start fallback (0.0 -> 0.1s sample), sub-0.5% fallback (0.4 -> 0.1s sample), and normal path 0ms latency preservation (15.0 -> no fallback).
+  - Verification:
+    - `server/test_system_health.py`: 5/5 test suites passed.
+    - `server/test_multimodal_vad.py`: 8/8 test suites passed.
     - `server/test_phase2.py`: All checks passed.
     - `server/test_phase3.py`: All checks passed with 0 database residue.
     - `server/test_tts.py`: All checks passed.

@@ -22,6 +22,12 @@ except ModuleNotFoundError:
 
 logger = logging.getLogger("kairo.system_health")
 
+# Prime psutil internal CPU counters baseline at module load so first query does not return 0.0
+try:
+    psutil.cpu_percent(interval=None)
+except Exception:
+    pass
+
 
 def get_battery_status() -> Dict[str, Any]:
     """Retrieve current battery percentage, charging state, and remaining runtime."""
@@ -79,6 +85,8 @@ def get_system_metrics() -> Dict[str, Any]:
     """Retrieve CPU load, memory utilization, and battery state snapshot."""
     try:
         cpu_pct = psutil.cpu_percent(interval=None)
+        if cpu_pct < 0.5:
+            cpu_pct = psutil.cpu_percent(interval=0.1)
         mem = psutil.virtual_memory()
         ram_pct = mem.percent
         ram_avail_gb = round(mem.available / (1024 ** 3), 1)
@@ -113,6 +121,8 @@ def get_cpu_status() -> Dict[str, Any]:
     """Retrieve current CPU load percentage."""
     try:
         cpu_pct = psutil.cpu_percent(interval=None)
+        if cpu_pct < 0.5:
+            cpu_pct = psutil.cpu_percent(interval=0.1)
         msg = f"CPU is at {round(cpu_pct)} percent."
         return {
             "status": "success",
@@ -253,6 +263,10 @@ _health_monitor = HealthMonitorDaemon()
 
 
 def start_health_monitor() -> None:
+    try:
+        psutil.cpu_percent(interval=None)
+    except Exception:
+        pass
     _health_monitor.start()
 
 
