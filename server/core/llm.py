@@ -42,16 +42,15 @@ KAIRO_TOOLS = [
         "type": "function",
         "function": {
             "name": "mute_volume",
-            "description": "Mute or unmute the system master audio volume.",
+            "description": "Mute or unmute the system master audio volume. Leave state omitted or null to toggle.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "state": {
-                        "type": "boolean",
-                        "description": "True to mute the audio, False to unmute.",
+                        "type": ["boolean", "null"],
+                        "description": "True to mute the audio, False to unmute, or null/omitted to toggle current mute state.",
                     }
                 },
-                "required": ["state"],
             },
         },
     },

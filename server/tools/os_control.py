@@ -123,6 +123,9 @@ def mute_volume(state: Optional[bool] = None) -> Dict[str, Any]:
         comtypes.CoInitialize()
         endpoint = _get_audio_endpoint()
 
+        if isinstance(state, str):
+            state = state.lower() in ("true", "1", "yes", "mute")
+
         # Auto-toggle when no explicit state given
         if state is None:
             current = bool(endpoint.GetMute())
@@ -260,3 +263,11 @@ def launch_app(app_name: str) -> Dict[str, Any]:
             "status": "error",
             "message": f"Failed to launch '{app_name}': {e}",
         }
+
+
+def stop_assistant() -> Dict[str, Any]:
+    """
+    Acknowledge dismissal / stop command from user.
+    """
+    return {"status": "success", "message": "Stopped."}
+

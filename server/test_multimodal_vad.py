@@ -331,6 +331,8 @@ def test_whisper_hallucination_filter():
     assert "system status" in WHISPER_CONTEXT_PROMPT
     assert "battery percentage" in WHISPER_CONTEXT_PROMPT
     assert "drink water" in WHISPER_CONTEXT_PROMPT
+    assert "mute volume" in WHISPER_CONTEXT_PROMPT
+    assert "unmute" in WHISPER_CONTEXT_PROMPT
 
     with mock.patch.object(recorder.client.audio.transcriptions, "create") as mock_create:
         mock_create.return_value = mock.MagicMock(text="system status")
@@ -345,6 +347,29 @@ def test_whisper_hallucination_filter():
 
 def test_negation_safe_and_app_launch_router():
     print("\n--- [TEST 5/7] Negation Guard & App-Launch Fast-Path Intent Router ---")
+
+    # 0. Pure Stop Dismissal Intent (English & Hinglish)
+    stop_tests = [
+        "stop",
+        "stop speaking",
+        "stop talking",
+        "stop it",
+        "kairo stop",
+        "cancel",
+        "chup",
+        "chup ho jao",
+        "chup raho",
+        "bas",
+        "bas karo",
+        "ruk jao",
+        "ruk ja",
+        "shut up",
+        "quiet",
+    ]
+    for st in stop_tests:
+        res = parse_imperative_os_command(st)
+        assert res == {"tool": "stop_assistant", "args": {}}, f"Stop command failed for '{st}': got {res}"
+    print(f"  [OK] Pure Stop Dismissal verified across {len(stop_tests)} commands.")
 
     # 1. Strict Negation Guard (Must return None to prevent accidental OS tool execution)
     negations = [
@@ -391,18 +416,35 @@ def test_negation_safe_and_app_launch_router():
     assert parse_imperative_os_command("screenshot") == {"tool": "take_screenshot", "args": {}}
     assert parse_imperative_os_command("ek screenshot") == {"tool": "take_screenshot", "args": {}}
     assert parse_imperative_os_command("ek screenshot lo") == {"tool": "take_screenshot", "args": {}}
+
+    # Mute / Unmute (Toggle vs Explicit State & Phonetic Tolerance)
     assert parse_imperative_os_command("mute") == {"tool": "mute_volume", "args": {"state": None}}
-    assert parse_imperative_os_command("awaaz band") == {"tool": "mute_volume", "args": {"state": None}}
+    assert parse_imperative_os_command("mute volume") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("volume mute") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("mute the volume") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("mu to volume") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("mute karo") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("mute kar do") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("awaaz band") == {"tool": "mute_volume", "args": {"state": True}}
+    assert parse_imperative_os_command("unmute") == {"tool": "mute_volume", "args": {"state": False}}
+    assert parse_imperative_os_command("unmute volume") == {"tool": "mute_volume", "args": {"state": False}}
+    assert parse_imperative_os_command("unmute the volume") == {"tool": "mute_volume", "args": {"state": False}}
+    assert parse_imperative_os_command("unmute karo") == {"tool": "mute_volume", "args": {"state": False}}
+    assert parse_imperative_os_command("unmute kar do") == {"tool": "mute_volume", "args": {"state": False}}
+    assert parse_imperative_os_command("awaaz chalu") == {"tool": "mute_volume", "args": {"state": False}}
+
     assert parse_imperative_os_command("set volume to 60") == {"tool": "set_volume", "args": {"level": 60}}
     assert parse_imperative_os_command("set system volume to 40") == {"tool": "set_volume", "args": {"level": 40}}
     assert parse_imperative_os_command("set master volume to 50") == {"tool": "set_volume", "args": {"level": 50}}
     assert parse_imperative_os_command("volume 80") == {"tool": "set_volume", "args": {"level": 80}}
-    print("  [OK] Fast-path Screen Lock, Screenshot, Mute, and Volume Set verified.")
+    print("  [OK] Fast-path Screen Lock, Screenshot, Mute variations, and Volume Set verified.")
 
     # 4. Informational Questions & Conversation bypass fast-path to LLM
     questions = [
         "where are screenshots saved?",
         "how does screen lock work?",
+        "how does mute work?",
+        "what is volume?",
         "what is the volume level?",
         "summarize the uploaded document",
         "remind me to take medicine in 1 hour",
@@ -421,7 +463,7 @@ def test_negation_safe_and_app_launch_router():
     print("  [OK] Telemetry queries with punctuation and questions route directly to fast-path tools.")
 
     # 5. DIRECT_TOOL_REGISTRY verification
-    for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume", "launch_app", "get_cpu", "get_ram"]:
+    for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume", "launch_app", "get_cpu", "get_ram", "stop_assistant"]:
         assert tool_name in DIRECT_TOOL_REGISTRY, f"DIRECT_TOOL_REGISTRY missing {tool_name}"
     print("  [OK] DIRECT_TOOL_REGISTRY includes launch_app and all OS tools.")
 

@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 6 (System Bridges & OS Integration)
-- **Last Completed Task:** Task 6.8.2: CPU Cold-Start Telemetry Baseline
+- **Last Completed Task:** Task 6.8.3: Intent Router Hardening & Phonetic Tolerance
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -367,6 +367,25 @@
   - Verification:
     - `server/test_system_health.py`: 5/5 test suites passed.
     - `server/test_multimodal_vad.py`: 8/8 test suites passed.
+    - `server/test_phase2.py`: All checks passed.
+    - `server/test_phase3.py`: All checks passed with 0 database residue.
+    - `server/test_tts.py`: All checks passed.
+    - `npm --prefix client run build`: 0 TypeScript errors.
+
+- **2026-11-04:** Task 6.8.3: Intent Router Hardening & Phonetic Tolerance:
+  - `server/main.py`:
+    - Evaluated dedicated Pure Stop / Dismissal Intent before the Negation Guard, matching `"stop"`, `"stop speaking"`, `"stop talking"`, `"stop it"`, `"kairo stop"`, `"cancel"`, `"chup"`, `"chup ho jao"`, `"chup raho"`, `"bas"`, `"bas karo"`, `"ruk jao"`, `"ruk ja"`, `"shut up"`, `"quiet"` and immediately halting TTS (`stop_speaking()`), closing barge-in monitor (`stop_barge_in_monitor()`), and broadcasting `IDLE` state with 0ms LLM latency and zero verbal feedback.
+    - Expanded Mute / Unmute regex to capture Whisper phonetic slurs (`"mu to volume"`), explicit Hindi/English mute commands (`"mute karo"`, `"mute kar do"`, `"volume mute"`, `"mute volume"`, `"mute the volume"`, `"awaaz band"` enforcing `state=True`), and explicit unmute commands (`"unmute"`, `"unmute volume"`, `"unmute the volume"`, `"unmute karo"`, `"unmute kar do"`, `"awaaz chalu"` enforcing `state=False`), while preserving standalone `"mute"` toggle (`state=None`).
+    - Registered `"stop_assistant"` in `DIRECT_TOOL_REGISTRY`.
+  - `server/core/stt.py`:
+    - Updated `WHISPER_CONTEXT_PROMPT` to `"Kairo, system status, battery percentage, screenshot, reminder, volume, mute volume, unmute, lock screen, CPU, RAM, drink water."` to eliminate Whisper token drift to `"mu to volume"`.
+  - `server/core/llm.py`:
+    - Audited `mute_volume` JSON tool schema in `KAIRO_TOOLS`: removed `"required": ["state"]` and permitted `["boolean", "null"]` to eliminate Groq API HTTP 400 Bad Request schema validation failures.
+  - `server/tools/os_control.py`:
+    - Added defensive type coercion in `mute_volume()` for stringified boolean values and added `stop_assistant()` handler.
+  - Verification:
+    - `server/test_multimodal_vad.py`: 8/8 production test suites passed.
+    - `server/test_system_health.py`: 5/5 test suites passed.
     - `server/test_phase2.py`: All checks passed.
     - `server/test_phase3.py`: All checks passed with 0 database residue.
     - `server/test_tts.py`: All checks passed.

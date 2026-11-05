@@ -37,7 +37,7 @@ WHISPER_HALLUCINATIONS = {
 
 # Whisper STT domain context biasing prompt to eliminate phonetic drift on assistant commands
 WHISPER_CONTEXT_PROMPT: str = (
-    "Kairo, system status, battery percentage, screenshot, reminder, volume, mute, lock screen, CPU, RAM, drink water."
+    "Kairo, system status, battery percentage, screenshot, reminder, volume, mute volume, unmute, lock screen, CPU, RAM, drink water."
 )
 
 

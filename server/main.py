@@ -79,6 +79,7 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
     "system_status": system_health.system_metrics_tool,
     "get_cpu": system_health.cpu_status_tool,
     "get_ram": system_health.ram_status_tool,
+    "stop_assistant": os_control.stop_assistant,
 }
 
 
@@ -91,6 +92,12 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     clean = re.sub(r"[?!.]+$", "", text.lower().strip()).strip()
     if not clean:
         return None
+
+    # 0. Pure Stop / Dismiss Intent (Evaluated before Negation Guard)
+    # Immediately catches dismissal commands without falling through to Negation Guard or LLM
+    stop_pattern = r"^(?:(?:kairo\s+)?stop(?:\s+(?:speaking|talking|it|now|please))?|cancel|chup(?:\s+(?:ho\s+jao|raho))?|bas(?:\s+karo)?|ruk\s*jao?|shut\s*up|quiet)$"
+    if clean in {"stop", "cancel", "chup", "bas", "ruk jao", "quiet", "shut up", "ruk ja"} or re.match(stop_pattern, clean):
+        return {"tool": "stop_assistant", "args": {}}
 
     # 1. Strict Negation Guard: phrases like "screen lock mat karo" or "don't mute" must NEVER execute OS tools
     if re.search(r"\b(don't|do\s+not|not|never|mat|nahi|na|stop)\b", clean):
@@ -130,9 +137,19 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\b(?:take\s*(?:a\s*)?screenshot|capture\s*(?:the\s+)?(?:screen|screenshot)|(?:ek\s+)?screenshot(?:\s*(?:lo|kheecho|capture))?)\b", clean):
         return {"tool": "take_screenshot", "args": {}}
 
-    # 5. Mute / Unmute (Toggle): e.g. "mute", "unmute", "awaaz band"
-    if re.search(r"\b(mute|unmute|awaaz\s*band)\b", clean):
-        return {"tool": "mute_volume", "args": {"state": None}}
+    # 5. Mute / Unmute & Phonetic Mishearings (e.g. "mute", "unmute", "mute volume", "mu to volume", "mute karo", "volume mute", "awaaz band", "awaaz chalu")
+    mute_pattern = r"\b(?:mute(?:\s*(?:the\s+)?volume|\s*kar\s*(?:o|do))?|volume\s*mute|mu\s*to\s*volume|unmute(?:\s*(?:the\s+)?volume|\s*kar\s*(?:o|do))?|awaaz\s*(?:band|chalu))\b"
+    mute_match = re.search(mute_pattern, clean)
+    if mute_match:
+        matched = mute_match.group(0)
+        if re.search(r"\b(?:unmute|awaaz\s*chalu)\b", matched):
+            state = False
+        elif re.search(r"\b(?:mu\s*to\s*volume|mute\s*(?:the\s+)?volume|volume\s*mute|mute\s*kar\s*(?:o|do)|awaaz\s*band)\b", matched):
+            state = True
+        else:
+            # Standalone "mute" defaults to None (toggle)
+            state = None
+        return {"tool": "mute_volume", "args": {"state": state}}
 
     # 6. Volume Set: e.g. "set volume to 50", "set system volume to 40", "volume 70"
     vol_match = re.search(r"\b(?:set\s*(?:the\s+|system\s+|master\s+|sound\s+)?volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)
@@ -362,9 +379,17 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
         # Evaluated first: legitimate user OS commands must NEVER be discarded as echo!
         fast_tool = parse_imperative_os_command(clean_text)
         if fast_tool:
-            await manager.broadcast_transcript(role="user", text=clean_text)
             tool_name = fast_tool["tool"]
             args = fast_tool["args"]
+
+            if tool_name == "stop_assistant":
+                logger.info(f"Pure stop/dismiss command matched: '{clean_text}'")
+                tts_worker.stop_speaking()
+                stt_recorder.stop_barge_in_monitor()
+                await manager.set_state("IDLE")
+                return
+
+            await manager.broadcast_transcript(role="user", text=clean_text)
             handler = DIRECT_TOOL_REGISTRY.get(tool_name)
             if handler:
                 logger.info(f"Fast-path OS command matched: '{clean_text}' -> {tool_name}({args})")
