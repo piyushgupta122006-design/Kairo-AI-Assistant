@@ -18,8 +18,9 @@ class Settings(BaseModel):
     PORT: int = Field(default=int(os.getenv("KAIRO_PORT", "8000")))
     GROQ_API_KEY: str = Field(default=os.getenv("GROQ_API_KEY", ""))
     
-    # Default model active on user's Groq key; configurable via GROQ_MODEL env var
-    GROQ_MODEL: str = Field(default=os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"))
+    # Dual-model configuration: primary tool-calling/reasoning LLM & isolated vision LLM
+    GROQ_MODEL: str = Field(default=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
+    GROQ_VISION_MODEL: str = Field(default=os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b"))
     GROQ_STT_MODEL: str = Field(default=os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo"))
     
     # Allowed CORS origins for frontend client

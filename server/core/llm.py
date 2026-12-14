@@ -1,13 +1,23 @@
 import json
 import logging
 from pathlib import Path
+import re
+import sys
 from typing import Any, Callable, Dict, List, Optional
 from groq import BadRequestError, Groq
 from pydantic import BaseModel, Field
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+SERVER_DIR = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
 from config import settings
 from core import memory_db
 from tools import os_control, reminders, system_health
+from server.tools import screen_vision
 
 logger = logging.getLogger("kairo.llm")
 
@@ -187,7 +197,89 @@ KAIRO_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_screen",
+            "description": (
+                "Capture the user's current screen in memory and visually inspect, read, explain, "
+                "or debug what is currently displayed without saving a file to disk."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Specific question about what is on the screen "
+                            "(e.g. 'What error is shown?', 'Read this message'). "
+                            "Leave omitted or null to summarize the active foreground window."
+                        ),
+                    }
+                },
+            },
+        },
+    },
 ]
+
+_VISION_EMPTY_ERROR = "I could not read the screen clearly. Please try again."
+_VISION_API_ERROR = "I encountered an error analyzing the screen right now."
+_VISION_FAILURE_MESSAGES = {_VISION_EMPTY_ERROR, _VISION_API_ERROR}
+
+
+def _sanitize_spoken_text(text: str) -> str:
+    """
+    Strip <think>...</think> blocks, markdown formatting (**, *, `, #, bullet prefixes),
+    and collapse excess whitespace so SAPI5 TTS receives clean plain spoken text.
+    """
+    if not text:
+        return ""
+
+    # Remove closed and truncated <think> blocks
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
+
+    # Remove fenced code block markers and inline backticks
+    cleaned = re.sub(r"```[a-zA-Z0-9_-]*", "", cleaned)
+    cleaned = cleaned.replace("`", "")
+
+    # Remove markdown heading prefixes and line-start bullet/numbered prefixes
+    cleaned = re.sub(r"(?m)^\s*#+\s*", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*(?:[-*\u2022]+|\d+[.)])\s+", "", cleaned)
+
+    # Remove bold/italic emphasis markers and collapse whitespace
+    cleaned = re.sub(r"\*{1,3}", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def analyze_screen_tool(question: Optional[str] = None) -> Dict[str, Any]:
+    """Capture the active screen in memory and inspect it via the isolated vision model."""
+    cap = screen_vision.capture_screen_base64()
+    if cap.get("status") != "success":
+        return {
+            "status": "error",
+            "message": cap.get("message") or "Display surface unavailable for screen analysis.",
+        }
+
+    prompt = (
+        question.strip()
+        if isinstance(question, str) and question.strip()
+        else "Briefly describe what is currently shown in the active foreground window."
+    )
+    summary = groq_brain.process_vision_message(prompt, cap["data_uri"])
+    if not summary or not summary.strip() or summary in _VISION_FAILURE_MESSAGES:
+        return {
+            "status": "error",
+            "message": summary.strip() if summary and summary.strip() else _VISION_EMPTY_ERROR,
+        }
+
+    return {
+        "status": "success",
+        "message": summary,
+        "engine": cap.get("engine", "unknown"),
+    }
+
 
 TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "set_volume": os_control.set_volume,
@@ -201,11 +293,12 @@ TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "get_system_metrics": system_health.system_metrics_tool,
     "get_cpu_status": system_health.cpu_status_tool,
     "get_ram_status": system_health.ram_status_tool,
+    "analyze_screen": analyze_screen_tool,
 }
 
 SYSTEM_PROMPT = """You are Kairo, a local-first desktop AI assistant and OS automation command engine for Windows.
 You are concise, direct, and tactical.
-When the user requests an operating system action, call the exact tool function (volume change -> set_volume, mute -> mute_volume, screenshot -> take_screenshot, app launch -> launch_app, screen lock -> lock_screen, battery -> get_battery_status, CPU -> get_cpu_status, RAM -> get_ram_status, system metrics -> get_system_metrics).
+When the user requests an operating system action, call the exact tool function (volume change -> set_volume, mute -> mute_volume, save screenshot -> take_screenshot, inspect/read/explain screen -> analyze_screen, app launch -> launch_app, screen lock -> lock_screen, battery -> get_battery_status, CPU -> get_cpu_status, RAM -> get_ram_status, system metrics -> get_system_metrics).
 When the user requests a reminder or asks to be reminded, call create_reminder with title and delay_seconds or due_time.
 When the user asks to see their reminders, call list_reminders.
 After tools execute, confirm the action in one brief, natural sentence.
@@ -216,12 +309,15 @@ CONCISE SPOKEN RESPONSES:
 - Keep all direct answers strictly under 2 concise sentences unless the user explicitly requests a detailed explanation, list, or step-by-step guide. Do not list every capability unless specifically asked.
 - SPOKEN NUMBERS & TELEMETRY: Always round CPU, RAM, memory, and battery percentages to whole integer numbers (e.g. '29 percent' instead of '28.7%'). Never output decimal percentages in spoken responses.
 
+SCREEN CAPTURE VS SCREEN VISION:
+- Use `take_screenshot` ONLY when the user wants to capture and save a screenshot image file to disk (e.g. 'take a screenshot', 'save my screen').
+- Use `analyze_screen` whenever the user asks to inspect, read, explain, summarize, or debug what is currently displayed on the screen.
+- Relay `analyze_screen` findings directly in plain spoken language without re-padding or adding filler.
+
 CRITICAL TOOL CALLING RULES:
-- IMPERATIVE ACTION: When the user requests an action, call the exact tool function in snake_case (e.g. set_volume, lock_screen, take_screenshot, mute_volume, launch_app). NEVER use spaces in tool names (use 'set_volume', NEVER 'set volume'). NEVER respond claiming an action was completed without issuing the tool call.
+- IMPERATIVE ACTION: When the user requests an action, call the exact tool function in snake_case (e.g. set_volume, lock_screen, take_screenshot, analyze_screen, mute_volume, launch_app). NEVER use spaces in tool names (use 'set_volume', NEVER 'set volume'). NEVER respond claiming an action was completed without issuing the tool call.
 - INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text.
 - STRICT TOOL CALL FORMAT: NEVER output raw XML tags, markdown blocks, or text prefixes like `<tool_call>` or `call:`. Strictly use the native API function calling structure."""
-
-import re
 
 DOC_INQUIRY_TERMS = {
     "file", "document", "pdf", "docx", "doc", "text", "report", "script",
@@ -290,6 +386,48 @@ class GroqBrain:
     def __init__(self) -> None:
         self.client = Groq(api_key=settings.GROQ_API_KEY)
         self.model = settings.GROQ_MODEL
+        self.vision_model = settings.GROQ_VISION_MODEL
+
+    def process_vision_message(self, prompt: str, data_uri: str, max_tokens: int = 300) -> str:
+        """
+        Run a stateless multimodal vision query against GROQ_VISION_MODEL.
+        Never appends image_url or base64 data to SQLite or conversational history.
+        """
+        vision_system_prompt = (
+            "You are Kairo's visual screen analyzer. Focus ONLY on the active foreground window "
+            "and the user's specific question. Answer in at most 2 concise plain spoken sentences "
+            "with zero markdown, zero bullet points, zero headings, and zero filler."
+        )
+        user_prompt = (
+            prompt.strip()
+            if prompt and prompt.strip()
+            else "Briefly describe what is currently shown in the active foreground window."
+        )
+        messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": vision_system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_prompt},
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                ],
+            },
+        ]
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.vision_model,
+                messages=messages,
+                temperature=0.1,
+                max_tokens=max_tokens,
+                timeout=25.0,
+            )
+            raw_content = response.choices[0].message.content or ""
+            cleaned = _sanitize_spoken_text(raw_content)
+            return cleaned or _VISION_EMPTY_ERROR
+        except Exception as err:
+            logger.error(f"Groq vision inference failed: {err}")
+            return _VISION_API_ERROR
 
     def process_message(
         self,

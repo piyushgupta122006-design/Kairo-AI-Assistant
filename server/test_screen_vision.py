@@ -1,5 +1,7 @@
 import base64
+import inspect
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -16,6 +18,8 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+from config import settings
+from core import llm
 from server.tools import screen_vision
 from server.tools.screen_vision import capture_screen_base64
 
@@ -150,6 +154,207 @@ def test_total_capture_failure_path():
     print(f"  [OK] Total failure handled cleanly: {res['message']}")
 
 
+def test_dual_model_config_defaults():
+    print("[TEST 6/9] Testing dual-model configuration defaults & GroqBrain wiring...")
+    assert settings.GROQ_MODEL == "openai/gpt-oss-120b", (
+        f"Expected GROQ_MODEL='openai/gpt-oss-120b', got {settings.GROQ_MODEL}"
+    )
+    assert settings.GROQ_VISION_MODEL == "qwen/qwen3.8-27b", (
+        f"Expected GROQ_VISION_MODEL='qwen/qwen3.8-27b', got {settings.GROQ_VISION_MODEL}"
+    )
+    assert llm.groq_brain.model == "openai/gpt-oss-120b"
+    assert llm.groq_brain.vision_model == "qwen/qwen3.8-27b"
+
+    sig = inspect.signature(llm.GroqBrain.process_vision_message)
+    assert sig.parameters["max_tokens"].default == 300, (
+        f"Expected default max_tokens=300, got {sig.parameters['max_tokens'].default}"
+    )
+    print("  [OK] Dual-model defaults (openai/gpt-oss-120b + qwen/qwen3.8-27b) and max_tokens=300 verified.")
+
+
+def test_process_vision_message_isolation_and_sanitization():
+    print("[TEST 7/9] Testing stateless vision inference, <think>/markdown sanitization & error handling...")
+    raw_reply = (
+        "<think>\nInspecting the active terminal window.\n</think>\n"
+        "# Terminal Status\n"
+        "- Found **error** in `server/main.py`.\n"
+        "1. Fix the *missing* import."
+    )
+    mock_msg = mock.MagicMock()
+    mock_msg.content = raw_reply
+    mock_resp = mock.MagicMock()
+    mock_resp.choices = [mock.MagicMock(message=mock_msg)]
+
+    fake_data_uri = "data:image/jpeg;base64,/9j/FAKE_IMAGE_BYTES"
+    with (
+        mock.patch.object(llm.groq_brain.client.chat.completions, "create", return_value=mock_resp) as mock_create,
+        mock.patch.object(llm.memory_db, "add_chat_message") as mock_add_chat,
+    ):
+        result = llm.groq_brain.process_vision_message("What error is shown?", fake_data_uri)
+
+    mock_create.assert_called_once()
+    kwargs = mock_create.call_args.kwargs
+    assert kwargs["model"] == "qwen/qwen3.8-27b", f"Expected vision model, got {kwargs['model']}"
+    assert kwargs["max_tokens"] == 300
+    assert len(kwargs["messages"]) == 2
+    assert kwargs["messages"][1]["content"][1]["image_url"]["url"] == fake_data_uri
+    mock_add_chat.assert_not_called()
+
+    assert "<think>" not in result and "</think>" not in result
+    assert "**" not in result and "*" not in result and "`" not in result and "#" not in result
+    assert result == "Terminal Status Found error in server/main.py. Fix the missing import.", (
+        f"Unexpected sanitized text: {result}"
+    )
+
+    # Empty / think-only output returns empty-error sentinel
+    mock_msg_empty = mock.MagicMock()
+    mock_msg_empty.content = "<think>Unfinished reasoning truncated by token cap"
+    mock_resp_empty = mock.MagicMock(choices=[mock.MagicMock(message=mock_msg_empty)])
+    with mock.patch.object(llm.groq_brain.client.chat.completions, "create", return_value=mock_resp_empty):
+        empty_res = llm.groq_brain.process_vision_message("Describe screen", fake_data_uri)
+    assert empty_res == llm._VISION_EMPTY_ERROR
+
+    # API failure returns API-error sentinel gracefully without raising
+    with mock.patch.object(llm.groq_brain.client.chat.completions, "create", side_effect=RuntimeError("API timeout")):
+        err_res = llm.groq_brain.process_vision_message("Describe screen", fake_data_uri)
+    assert err_res == llm._VISION_API_ERROR
+    print("  [OK] Stateless vision call, sanitization, zero DB leakage, and error sentinels verified.")
+
+
+def test_analyze_screen_tool_contract():
+    print("[TEST 8/9] Testing analyze_screen schema, error propagation, and zero base64 leakage...")
+    assert "analyze_screen" in llm.TOOL_REGISTRY, "analyze_screen missing from TOOL_REGISTRY"
+    schema = next((t["function"] for t in llm.KAIRO_TOOLS if t["function"]["name"] == "analyze_screen"), None)
+    assert schema is not None, "analyze_screen missing from KAIRO_TOOLS"
+    assert schema["parameters"]["properties"]["question"]["type"] == ["string", "null"]
+    assert "required" not in schema["parameters"]
+
+    # 1. Capture failure returns error
+    with mock.patch.object(
+        screen_vision,
+        "capture_screen_base64",
+        return_value={"status": "error", "message": "Display surface locked"},
+    ):
+        cap_err = llm.TOOL_REGISTRY["analyze_screen"](question="What is on screen?")
+    assert cap_err["status"] == "error"
+    assert "Display surface locked" in cap_err["message"]
+
+    # 2. Vision API failure must NOT be masked as status="success"
+    fake_b64 = "SECRET_BASE64_PAYLOAD_ABC123"
+    fake_cap = {
+        "status": "success",
+        "base64_image": fake_b64,
+        "data_uri": f"data:image/jpeg;base64,{fake_b64}",
+        "size_kb": 42.0,
+        "dimensions": (1280, 720),
+        "engine": "mss",
+        "capture_ms": 50.0,
+    }
+    with (
+        mock.patch.object(screen_vision, "capture_screen_base64", return_value=fake_cap),
+        mock.patch.object(llm.groq_brain.client.chat.completions, "create", side_effect=RuntimeError("Vision 503")),
+    ):
+        vis_err = llm.TOOL_REGISTRY["analyze_screen"](question="Check error")
+    assert vis_err["status"] == "error", f"Vision API failure was masked: {vis_err}"
+    assert fake_b64 not in json.dumps(vis_err)
+
+    # 3. Empty vision output must NOT be masked as status="success"
+    empty_resp = mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content="<think>only thinking</think>"))])
+    with (
+        mock.patch.object(screen_vision, "capture_screen_base64", return_value=fake_cap),
+        mock.patch.object(llm.groq_brain.client.chat.completions, "create", return_value=empty_resp),
+    ):
+        vis_empty = llm.TOOL_REGISTRY["analyze_screen"](question="Check error")
+    assert vis_empty["status"] == "error", f"Empty vision output was masked: {vis_empty}"
+
+    # 4. Successful vision analysis returns clean text and never exposes base64/data_uri
+    ok_resp = mock.MagicMock(
+        choices=[mock.MagicMock(message=mock.MagicMock(content="**Build failed** with `SyntaxError` on line 10."))]
+    )
+    with (
+        mock.patch.object(screen_vision, "capture_screen_base64", return_value=fake_cap),
+        mock.patch.object(llm.groq_brain.client.chat.completions, "create", return_value=ok_resp),
+    ):
+        res_ok = llm.TOOL_REGISTRY["analyze_screen"](question="What is the error?")
+    assert res_ok["status"] == "success"
+    assert res_ok["message"] == "Build failed with SyntaxError on line 10."
+    assert "base64_image" not in res_ok and "data_uri" not in res_ok
+    serialized = json.dumps(res_ok)
+    assert fake_b64 not in serialized and "data:image/" not in serialized
+    print("  [OK] analyze_screen schema, error propagation, and zero base64 leakage verified.")
+
+
+def test_followup_text_turn_plain_text_compatibility():
+    print("[TEST 9/9] Testing follow-up plain-text turn after analyze_screen tool call...")
+    fake_b64 = "FOLLOWUP_TEST_BASE64_BYTES"
+    fake_cap = {
+        "status": "success",
+        "base64_image": fake_b64,
+        "data_uri": f"data:image/jpeg;base64,{fake_b64}",
+        "size_kb": 55.0,
+        "dimensions": (1280, 720),
+        "engine": "mss",
+        "capture_ms": 48.0,
+    }
+
+    tool_call = mock.MagicMock()
+    tool_call.id = "call_analyze_1"
+    tool_call.function = mock.MagicMock()
+    tool_call.function.name = "analyze_screen"
+    tool_call.function.arguments = '{"question": "What error is on my screen?"}'
+
+    msg_turn1_tool = mock.MagicMock(content=None, tool_calls=[tool_call])
+    msg_vision = mock.MagicMock(content="<think>Checking editor</think> The terminal shows a NameError on line 5.")
+    msg_turn1_final = mock.MagicMock(content="The terminal shows a NameError on line 5.", tool_calls=None)
+    msg_turn2 = mock.MagicMock(content="Define the missing variable before line 5.", tool_calls=None)
+
+    recorded_history = []
+
+    def _record_chat(role: str, content: str) -> None:
+        recorded_history.append({"role": role, "content": content})
+
+    with (
+        mock.patch.object(screen_vision, "capture_screen_base64", return_value=fake_cap),
+        mock.patch.object(llm.memory_db, "add_chat_message", side_effect=_record_chat),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_turn1_tool)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_vision)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_turn1_final)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_turn2)]),
+            ],
+        ) as mock_create,
+    ):
+        res1 = llm.groq_brain.process_message("What error is on my screen?", history=[])
+        assert res1.tool_events and res1.tool_events[0]["tool"] == "analyze_screen"
+        assert res1.tool_events[0]["status"] == "success"
+        assert res1.text == "The terminal shows a NameError on line 5."
+
+        # Verify persisted history has zero image_url or base64 payloads
+        assert len(recorded_history) == 2
+        for entry in recorded_history:
+            assert isinstance(entry["content"], str)
+            assert fake_b64 not in entry["content"]
+            assert "image_url" not in entry["content"]
+
+        # Follow-up text turn with openai/gpt-oss-120b
+        res2 = llm.groq_brain.process_message("How do I fix that?", history=recorded_history)
+        assert res2.text == "Define the missing variable before line 5."
+
+        followup_kwargs = mock_create.call_args_list[-1].kwargs
+        assert followup_kwargs["model"] == "openai/gpt-oss-120b"
+        for m in followup_kwargs["messages"]:
+            assert isinstance(m["content"], str), f"Non-string content in follow-up turn: {m}"
+        followup_serialized = json.dumps(followup_kwargs["messages"])
+        assert "image_url" not in followup_serialized
+        assert "data:image/" not in followup_serialized
+        assert fake_b64 not in followup_serialized
+
+    print("  [OK] Follow-up text turn after vision call remained 100% plain-text compatible with openai/gpt-oss-120b.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO In-Memory Screen Vision Verification Suite")
@@ -159,6 +364,10 @@ if __name__ == "__main__":
     test_resize_aspect_ratio_and_no_upscale()
     test_imagegrab_fallback_path()
     test_total_capture_failure_path()
+    test_dual_model_config_defaults()
+    test_process_vision_message_isolation_and_sanitization()
+    test_analyze_screen_tool_contract()
+    test_followup_text_turn_plain_text_compatibility()
     print("\n==================================================")
-    print("  ALL SCREEN VISION VERIFICATION TESTS PASSED [OK]")
+    print("  ALL 9 SCREEN VISION & DUAL-MODEL TESTS PASSED [OK]")
     print("==================================================")
