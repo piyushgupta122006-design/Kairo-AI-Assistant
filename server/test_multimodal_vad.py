@@ -333,6 +333,9 @@ def test_whisper_hallucination_filter():
     assert "drink water" in WHISPER_CONTEXT_PROMPT
     assert "mute volume" in WHISPER_CONTEXT_PROMPT
     assert "unmute" in WHISPER_CONTEXT_PROMPT
+    assert "uploaded file" in WHISPER_CONTEXT_PROMPT
+    assert "document" in WHISPER_CONTEXT_PROMPT
+    assert "PDF" in WHISPER_CONTEXT_PROMPT
 
     with mock.patch.object(recorder.client.audio.transcriptions, "create") as mock_create:
         mock_create.return_value = mock.MagicMock(text="system status")

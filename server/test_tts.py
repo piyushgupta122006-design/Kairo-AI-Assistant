@@ -107,11 +107,11 @@ def test_screenshot_path_feedback():
     assert "status" in res
     if res["status"] == "success":
         assert "path" in res, "Screenshot result must include 'path'"
-        assert f"Screenshot captured and saved to '{res['path']}'" == res["message"], (
+        assert res["message"] == "Screenshot captured successfully.", (
             f"Message mismatch: {res['message']}"
         )
         assert os.path.exists(res["path"]), f"File at {res['path']} does not exist"
-        print(f"  [OK] Screenshot message with exact path: {res['message']}")
+        print(f"  [OK] Screenshot message '{res['message']}' and path verified: {res['path']}")
     else:
         # On headless or locked sessions where display surface is unavailable
         assert "Display surface currently unavailable" in res["message"]
