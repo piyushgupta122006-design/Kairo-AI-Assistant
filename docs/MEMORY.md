@@ -1,8 +1,8 @@
 # Project Memory & Agent State Ledger
 
 ## Current Status
-- **Active Phase:** Phase 6 (System Bridges & OS Integration)
-- **Last Completed Task:** Task 6.8.3: Intent Router Hardening & Phonetic Tolerance
+- **Active Phase:** Phase 7 (Screen Intelligence & Multimodal Vision Bridge)
+- **Last Completed Task:** Task 7.2: Dual-Model Configuration & Groq Vision Inference Dispatcher (`c53a8a1`)
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -390,6 +390,30 @@
     - `server/test_phase3.py`: All checks passed with 0 database residue.
     - `server/test_tts.py`: All checks passed.
     - `npm --prefix client run build`: 0 TypeScript errors.
+
+- **2026-12-14:** Pre-Phase 7 Hygiene Hotfix (`16d5f02`):
+  - `server/test_tts.py`: Updated stale `test_screenshot_path_feedback()` assertion to validate `res["message"] == "Screenshot captured successfully."` and verify `res["path"]` exists on disk.
+  - `server/core/stt.py`: Appended `"uploaded file, document, PDF"` to `WHISPER_CONTEXT_PROMPT` while keeping all 12 existing assistant terms intact.
+  - `server/test_multimodal_vad.py`: Added assertions in Test Suite 4 confirming `"uploaded file"`, `"document"`, and `"PDF"` are present in `WHISPER_CONTEXT_PROMPT`.
+  - Verification: `server/test_tts.py` (5/5 tests) and `server/test_multimodal_vad.py` (8/8 suites) passed on host Windows environment with exit code 0.
+
+- **2026-12-14:** Task 7.1: In-Memory Screen Vision Pipeline (`b069760`):
+  - `server/tools/screen_vision.py`: Implemented `capture_screen_base64(max_width=1280, quality=80)` with zero disk I/O using `mss.MSS()` (`BGRX` -> `RGB`), `PIL.ImageGrab.grab(all_screens=False)` fallback, `Image.preinit()` codec warmup, aspect-ratio `LANCZOS` downscaling (never upscaling), and JPEG `BytesIO` encoding without `optimize=True`.
+  - `server/test_screen_vision.py`: Created live capture and mocked unit suite (5/5 tests passed, steady-state ~55–66ms on host, zero files written to `server/storage/screenshots/`). Verified live Groq vision capability on `qwen/qwen3.8-27b`.
+
+- **2026-12-14:** Task 7.2: Dual-Model Configuration & Groq Vision Inference Dispatcher (`c53a8a1`):
+  - `server/config.py`: Switched default `GROQ_MODEL` to `"openai/gpt-oss-120b"` for primary tool calling/reasoning and added `GROQ_VISION_MODEL` defaulting to `"qwen/qwen3.8-27b"`.
+  - `server/core/llm.py`:
+    - Added `_sanitize_spoken_text()` stripping closed/truncated `<think>` blocks, code fences, `#` headings, bullet prefixes, and inline markdown for clean SAPI5 TTS output.
+    - Added stateless `GroqBrain.process_vision_message(prompt, data_uri, max_tokens=300)` sending isolated multimodal payloads to `self.vision_model` with explicit error fallbacks (`_VISION_EMPTY_ERROR`, `_VISION_API_ERROR`).
+    - **Plain-Text History Isolation Rule:** `process_vision_message()` and `analyze_screen_tool()` never persist `image_url` or base64 data into SQLite (`memory_db`) or `GroqBrain` conversation history, preventing HTTP 400 crashes on subsequent text-only `openai/gpt-oss-120b` turns.
+    - Registered `analyze_screen` (nullable `question`) in `KAIRO_TOOLS`/`TOOL_REGISTRY` returning `status="error"` on capture, empty, or vision API failures and omitting `base64_image`/`data_uri` from tool outputs; updated `SYSTEM_PROMPT` to separate `take_screenshot` vs `analyze_screen`.
+  - Verification: `server/test_screen_vision.py` (9/9), `server/test_multimodal_vad.py` (8/8), `server/test_phase2.py`, `server/test_phase3.py` (0 DB residue), and live 2-turn dual-model probe all passed.
+
+- **2026-12-14:** Known Deferred Follow-Ups (Post-Task 7.2):
+  - Frontend HUD (`client/src/App.tsx` and `client/src/components/SystemHUD.tsx`) still hardcodes `modelName="qwen/qwen3.8-27b"` (queued for Task 7.3).
+  - Advisory in `server/core/tts.py`: `_worker_loop` calls `_execute_purge()` while holding non-reentrant `self._lock` if `item_gen < self._generation` triggers after dequeue (rare race; untouched out of scope).
+  - `docs/RULES.md` still contains the legacy `llama-3.3-70b-versatile` constraint note.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
