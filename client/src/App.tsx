@@ -151,7 +151,7 @@ export const App: React.FC = () => {
         <section className="col-span-3 h-full overflow-hidden">
           <SystemHUD
             connectionStatus={connectionStatus}
-            modelName="qwen/qwen3.8-27b"
+            modelName="gpt-oss + qwen3.8"
             toolExecutions={toolExecutions}
             reminderAlerts={reminderAlerts}
             onDismissAlert={dismissAlert}

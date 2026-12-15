@@ -23,9 +23,16 @@ import uvicorn
 
 from config import settings
 from core import memory_db
-from core.llm import LLMResult, groq_brain
+from core.llm import (
+    LLMResult,
+    _VISION_API_ERROR,
+    _VISION_EMPTY_ERROR,
+    _VISION_FAILURE_MESSAGES,
+    groq_brain,
+)
 from core.stt import stt_recorder
 from core.tts import tts_worker
+from server.tools import screen_vision
 from tools import file_reader, notifications, os_control, reminders, system_health
 
 logging.basicConfig(
@@ -104,7 +111,30 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
         return None
 
     # Explanatory / educational questions must always route to LLM
-    if re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b|\bexplain\b", clean):
+    if re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b", clean):
+        return None
+
+    # 2. Fast-Path Screen Vision (English & Hinglish)
+    # Evaluated before generic "explain" / "what" LLM guards so "explain the error on my screen"
+    # and "what is on my screen" route directly to qwen/qwen3.8-27b (1 API hop instead of 3).
+    # Excludes disk-save screenshots, lock-screen, OS/hardware screen nouns, and meta vision queries.
+    if not re.search(
+        r"\b(?:screenshots?|save\s+(?:the\s+|my\s+)?screen|lock\s+(?:the\s+|my\s+)?screen|screen\s+(?:lock|vision|analysis|capture|sharing|recorder|reader|saver))\b",
+        clean,
+    ):
+        _screen_noun_guard = r"(?!\s+(?:brightness|resolution|time|timeout|size|refresh|recording|settings?))"
+        vision_patterns = [
+            rf"\b(?:read|analyze|analyse|inspect|check|scan|describe|summarize|summarise|look\s+at)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
+            rf"\b(?:read|analyze|analyse|inspect|check|explain|debug|describe|summarize|summarise|tell\s+me|show(?:\s+me)?)\s+(?:what(?:'s|s|\s+is|\s+are)\s+)?(?:[\w']+\s+){{0,5}}(?:on|in)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
+            rf"\bexplain\s+(?:my|this)\s+screen\b{_screen_noun_guard}",
+            rf"\bwhat(?:'s|s|\s+is|\s+are|\s+[\w]+\s+is|\s+do\s+you\s+see|\s+can\s+you\s+see)?\s+(?:[\w']+\s+){{0,3}}(?:on|shown\s+on|displayed\s+on)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
+            r"\b(?:kya\s+)?(?:mere|meri|mera|the|my|is)?\s*screen\s+(?:par|pe|me|mein)\s+(?:kya|kaun|kon|kuch|error|likha)\b",
+            r"\b(?:mere|meri|mera|the|my|is)?\s*screen\s+(?:dekh(?:\s*(?:kar|ke|lo))?|dekhkar|dekhke|dekho|padh(?:\s*(?:kar|ke|lo))?|padhkar|padhke|padho|check\s*karo|analyze\s*karo|analyse\s*karo|inspect\s*karo|samjhao|batao)\b",
+        ]
+        if any(re.search(pat, clean) for pat in vision_patterns):
+            return {"tool": "analyze_screen", "args": {"question": text.strip()}}
+
+    if re.search(r"\bexplain\b", clean):
         return None
 
     # 2. Granular & Full System Telemetry
@@ -359,10 +389,43 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
+def _format_hud_tool_detail(tool_name: str, status: str, detail: str) -> str:
+    """Normalize HUD TOOL_EXECUTION detail so vision tool calls stay compact."""
+    if tool_name == "analyze_screen":
+        if status == "success":
+            return "Analyzed active screen"
+        clean_err = (detail or "").strip() or _VISION_API_ERROR
+        return clean_err[:117] + "..." if len(clean_err) > 120 else clean_err
+    return detail
+
+
+async def _deliver_assistant_response(text: str, is_voice: bool) -> None:
+    """Mirror modality: speak via SAPI5 + barge-in for voice input, else return to IDLE."""
+    if is_voice:
+        last_assistant_speech["text"] = text
+        last_assistant_speech["timestamp"] = time.monotonic()
+
+        def on_start() -> None:
+            manager.set_state_threadsafe("SPEAKING")
+            if manager._loop and manager._loop.is_running():
+                asyncio.run_coroutine_threadsafe(
+                    _start_barge_in_monitor_async(), manager._loop
+                )
+
+        def on_complete() -> None:
+            stt_recorder.stop_barge_in_monitor()
+            if not stt_recorder.speech_detected or manager.current_state == "SPEAKING":
+                manager.set_state_threadsafe("IDLE")
+
+        tts_worker.speak(text, on_start=on_start, on_complete=on_complete)
+    else:
+        await manager.set_state("IDLE")
+
+
 async def handle_user_command(text: str, is_voice: bool = False) -> None:
     """
     Process incoming user voice or text command.
-    Checks deterministic fast-path OS intent router first.
+    Checks deterministic fast-path OS & vision intent router first.
     If matched, executes direct tool without LLM roundtrip.
     Otherwise dispatches to Groq LLM brain.
     Modality mirroring:
@@ -375,7 +438,7 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
         return
 
     try:
-        # 1. Fast-Path Deterministic Intent Router for Imperative OS Actions
+        # 1. Fast-Path Deterministic Intent Router for Imperative OS & Vision Actions
         # Evaluated first: legitimate user OS commands must NEVER be discarded as echo!
         fast_tool = parse_imperative_os_command(clean_text)
         if fast_tool:
@@ -390,6 +453,52 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
                 return
 
             await manager.broadcast_transcript(role="user", text=clean_text)
+
+            if tool_name == "analyze_screen":
+                await manager.set_state("THINKING")
+                vision_question = args.get("question") or clean_text
+                logger.info(f"Fast-path vision command matched: '{clean_text}'")
+
+                status = "success"
+                summary = ""
+                try:
+                    cap = await asyncio.to_thread(screen_vision.capture_screen_base64)
+                    if cap.get("status") != "success":
+                        status = "error"
+                        summary = cap.get("message") or "Display surface unavailable for screen analysis."
+                    else:
+                        raw_summary = await asyncio.to_thread(
+                            groq_brain.process_vision_message,
+                            vision_question,
+                            cap["data_uri"],
+                        )
+                        summary = raw_summary.strip() if isinstance(raw_summary, str) else ""
+                        if not summary or summary in _VISION_FAILURE_MESSAGES:
+                            status = "error"
+                            summary = summary or _VISION_EMPTY_ERROR
+                except Exception as vision_err:
+                    logger.error(f"Fast-path vision execution failed: {vision_err}")
+                    status = "error"
+                    summary = _VISION_API_ERROR
+
+                hud_detail = _format_hud_tool_detail("analyze_screen", status, summary)
+                await manager.broadcast_tool_execution(
+                    tool="analyze_screen",
+                    status=status,
+                    detail=hud_detail,
+                )
+
+                if status == "success":
+                    try:
+                        await asyncio.to_thread(memory_db.add_chat_message, "user", clean_text)
+                        await asyncio.to_thread(memory_db.add_chat_message, "assistant", summary)
+                    except Exception as db_err:
+                        logger.warning(f"Failed saving fast-path vision history turn: {db_err}")
+
+                await manager.broadcast_transcript(role="assistant", text=summary)
+                await _deliver_assistant_response(summary, is_voice=is_voice)
+                return
+
             handler = DIRECT_TOOL_REGISTRY.get(tool_name)
             if handler:
                 logger.info(f"Fast-path OS command matched: '{clean_text}' -> {tool_name}({args})")
@@ -403,26 +512,7 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
 
                 await manager.broadcast_tool_execution(tool=tool_name, status=status, detail=detail)
                 await manager.broadcast_transcript(role="assistant", text=detail)
-
-                if is_voice:
-                    last_assistant_speech["text"] = detail
-                    last_assistant_speech["timestamp"] = time.monotonic()
-
-                    def on_start() -> None:
-                        manager.set_state_threadsafe("SPEAKING")
-                        if manager._loop and manager._loop.is_running():
-                            asyncio.run_coroutine_threadsafe(
-                                _start_barge_in_monitor_async(), manager._loop
-                            )
-
-                    def on_complete() -> None:
-                        stt_recorder.stop_barge_in_monitor()
-                        if not stt_recorder.speech_detected or manager.current_state == "SPEAKING":
-                            manager.set_state_threadsafe("IDLE")
-
-                    tts_worker.speak(detail, on_start=on_start, on_complete=on_complete)
-                else:
-                    await manager.set_state("IDLE")
+                await _deliver_assistant_response(detail, is_voice=is_voice)
                 return
 
         # 2. Lexical Echo Cancellation Guard for LLM queries: filter acoustic speaker feedback within 30s
@@ -451,33 +541,13 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
             await manager.broadcast_tool_execution(
                 tool=event["tool"],
                 status=event["status"],
-                detail=event["detail"],
+                detail=_format_hud_tool_detail(
+                    event["tool"], event["status"], event["detail"]
+                ),
             )
 
         await manager.broadcast_transcript(role="assistant", text=result.text)
-
-        if is_voice:
-            last_assistant_speech["text"] = result.text
-            last_assistant_speech["timestamp"] = time.monotonic()
-
-            # Voice in → Voice out: trigger TTS and start barge-in after speech begins
-            def on_start() -> None:
-                manager.set_state_threadsafe("SPEAKING")
-                # Start barge-in monitor after TTS begins (grace window applied inside stt.py)
-                if manager._loop and manager._loop.is_running():
-                    asyncio.run_coroutine_threadsafe(
-                        _start_barge_in_monitor_async(), manager._loop
-                    )
-
-            def on_complete() -> None:
-                stt_recorder.stop_barge_in_monitor()
-                if not stt_recorder.speech_detected or manager.current_state == "SPEAKING":
-                    manager.set_state_threadsafe("IDLE")
-
-            tts_worker.speak(result.text, on_start=on_start, on_complete=on_complete)
-        else:
-            # Text in → Text out: no TTS
-            await manager.set_state("IDLE")
+        await _deliver_assistant_response(result.text, is_voice=is_voice)
 
     except Exception as e:
         logger.error(f"Error in handle_user_command: {e}", exc_info=True)

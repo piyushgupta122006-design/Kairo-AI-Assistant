@@ -25,7 +25,7 @@ interface SystemHUDProps {
 
 export const SystemHUD: React.FC<SystemHUDProps> = ({
   connectionStatus,
-  modelName = 'qwen/qwen3.8-27b',
+  modelName = 'gpt-oss + qwen3.8',
   toolExecutions,
   reminderAlerts,
   onDismissAlert,
@@ -48,7 +48,7 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
         {/* Badges: WS Connection & Model */}
         <div className="grid grid-cols-2 gap-2 text-xs font-mono">
           {/* WS Connection Pill */}
-          <div className="p-2 rounded-lg bg-black/40 border border-surface-border flex flex-col space-y-1">
+          <div className="min-w-0 p-2 rounded-lg bg-black/40 border border-surface-border flex flex-col space-y-1">
             <span className="text-[9px] text-hud-dim uppercase tracking-wider">WebSocket</span>
             <div className="flex items-center space-x-1.5">
               <span
@@ -75,9 +75,16 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
           </div>
 
           {/* Model Pill */}
-          <div className="p-2 rounded-lg bg-black/40 border border-surface-border flex flex-col space-y-1">
+          <div className="min-w-0 p-2 rounded-lg bg-black/40 border border-surface-border flex flex-col space-y-1">
             <span className="text-[9px] text-hud-dim uppercase tracking-wider">Brain Model</span>
-            <div className="flex items-center space-x-1 text-accent-idle" title={modelName}>
+            <div
+              className="flex items-center space-x-1 text-accent-idle min-w-0"
+              title={
+                modelName === 'gpt-oss + qwen3.8'
+                  ? 'Primary: openai/gpt-oss-120b | Vision: qwen/qwen3.8-27b'
+                  : modelName
+              }
+            >
               <Layers className="w-3 h-3 shrink-0" />
               <span className="text-[11px] font-bold truncate">{modelName}</span>
             </div>

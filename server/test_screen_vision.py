@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import inspect
 import io
@@ -20,6 +21,7 @@ if str(SERVER_DIR) not in sys.path:
 
 from config import settings
 from core import llm
+import main
 from server.tools import screen_vision
 from server.tools.screen_vision import capture_screen_base64
 
@@ -49,7 +51,7 @@ def _decode_base64_jpeg(b64_payload: str) -> Image.Image:
 
 
 def test_live_capture_steady_state_and_zero_disk_io():
-    print("[TEST 1/5] Testing live in-memory screen capture (steady-state & zero disk I/O)...")
+    print("[TEST 1/11] Testing live in-memory screen capture (steady-state & zero disk I/O)...")
     screenshots_dir = SERVER_DIR / "storage" / "screenshots"
     before_files = set(os.listdir(screenshots_dir)) if screenshots_dir.exists() else set()
 
@@ -82,7 +84,7 @@ def test_live_capture_steady_state_and_zero_disk_io():
 
 
 def test_color_channel_integrity():
-    print("[TEST 2/5] Testing BGRA->RGB color channel integrity (no Red/Blue swap)...")
+    print("[TEST 2/11] Testing BGRA->RGB color channel integrity (no Red/Blue swap)...")
     width, height = 100, 100
     # Solid Red in BGRA byte order: B=0, G=0, R=255, A=255
     fake_cm = _make_mock_mss(width, height, bgra_pixel=bytes([0, 0, 255, 255]))
@@ -100,7 +102,7 @@ def test_color_channel_integrity():
 
 
 def test_resize_aspect_ratio_and_no_upscale():
-    print("[TEST 3/5] Testing aspect-ratio downscaling and no-upscale guard...")
+    print("[TEST 3/11] Testing aspect-ratio downscaling and no-upscale guard...")
     # 1. Downscale 2560x1440 -> (1280, 720)
     fake_cm_large = _make_mock_mss(2560, 1440)
     with mock.patch.object(screen_vision.mss, "MSS", return_value=fake_cm_large):
@@ -124,7 +126,7 @@ def test_resize_aspect_ratio_and_no_upscale():
 
 
 def test_imagegrab_fallback_path():
-    print("[TEST 4/5] Testing ImageGrab in-memory fallback when MSS fails...")
+    print("[TEST 4/11] Testing ImageGrab in-memory fallback when MSS fails...")
     rgb_img = Image.new("RGB", (640, 480), color=(25, 140, 230))
     with (
         mock.patch.object(screen_vision.mss, "MSS", side_effect=RuntimeError("Simulated MSS failure")),
@@ -140,7 +142,7 @@ def test_imagegrab_fallback_path():
 
 
 def test_total_capture_failure_path():
-    print("[TEST 5/5] Testing graceful error handling when both MSS and ImageGrab fail...")
+    print("[TEST 5/11] Testing graceful error handling when both MSS and ImageGrab fail...")
     with (
         mock.patch.object(screen_vision.mss, "MSS", side_effect=RuntimeError("MSS failed")),
         mock.patch.object(screen_vision.ImageGrab, "grab", side_effect=OSError("Display surface unavailable")),
@@ -155,7 +157,7 @@ def test_total_capture_failure_path():
 
 
 def test_dual_model_config_defaults():
-    print("[TEST 6/9] Testing dual-model configuration defaults & GroqBrain wiring...")
+    print("[TEST 6/11] Testing dual-model configuration defaults & GroqBrain wiring...")
     assert settings.GROQ_MODEL == "openai/gpt-oss-120b", (
         f"Expected GROQ_MODEL='openai/gpt-oss-120b', got {settings.GROQ_MODEL}"
     )
@@ -173,7 +175,7 @@ def test_dual_model_config_defaults():
 
 
 def test_process_vision_message_isolation_and_sanitization():
-    print("[TEST 7/9] Testing stateless vision inference, <think>/markdown sanitization & error handling...")
+    print("[TEST 7/11] Testing stateless vision inference, <think>/markdown sanitization & error handling...")
     raw_reply = (
         "<think>\nInspecting the active terminal window.\n</think>\n"
         "# Terminal Status\n"
@@ -206,6 +208,17 @@ def test_process_vision_message_isolation_and_sanitization():
         f"Unexpected sanitized text: {result}"
     )
 
+    # Fenced code-block sanitization (```python ... ```)
+    fenced_reply = "Check the snippet:\n```python\nprint('hello')\n```\nRun it again."
+    mock_fenced_resp = mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content=fenced_reply))])
+    with mock.patch.object(llm.groq_brain.client.chat.completions, "create", return_value=mock_fenced_resp):
+        fenced_res = llm.groq_brain.process_vision_message("Read the code", fake_data_uri)
+    assert "```" not in fenced_res and "`" not in fenced_res
+    assert "python" not in fenced_res
+    assert fenced_res == "Check the snippet: print('hello') Run it again.", (
+        f"Unexpected fenced code-block sanitization: {fenced_res}"
+    )
+
     # Empty / think-only output returns empty-error sentinel
     mock_msg_empty = mock.MagicMock()
     mock_msg_empty.content = "<think>Unfinished reasoning truncated by token cap"
@@ -222,7 +235,7 @@ def test_process_vision_message_isolation_and_sanitization():
 
 
 def test_analyze_screen_tool_contract():
-    print("[TEST 8/9] Testing analyze_screen schema, error propagation, and zero base64 leakage...")
+    print("[TEST 8/11] Testing analyze_screen schema, error propagation, and zero base64 leakage...")
     assert "analyze_screen" in llm.TOOL_REGISTRY, "analyze_screen missing from TOOL_REGISTRY"
     schema = next((t["function"] for t in llm.KAIRO_TOOLS if t["function"]["name"] == "analyze_screen"), None)
     assert schema is not None, "analyze_screen missing from KAIRO_TOOLS"
@@ -281,11 +294,25 @@ def test_analyze_screen_tool_contract():
     assert "base64_image" not in res_ok and "data_uri" not in res_ok
     serialized = json.dumps(res_ok)
     assert fake_b64 not in serialized and "data:image/" not in serialized
-    print("  [OK] analyze_screen schema, error propagation, and zero base64 leakage verified.")
+
+    # 5. Default foreground-window prompt fallback when question=None or whitespace
+    expected_default_prompt = "Briefly describe what is currently shown in the active foreground window."
+    for q_val in (None, "   "):
+        with (
+            mock.patch.object(screen_vision, "capture_screen_base64", return_value=fake_cap),
+            mock.patch.object(llm.groq_brain.client.chat.completions, "create", return_value=ok_resp) as mock_default_create,
+        ):
+            res_default = llm.TOOL_REGISTRY["analyze_screen"](question=q_val)
+        assert res_default["status"] == "success"
+        sent_text = mock_default_create.call_args.kwargs["messages"][1]["content"][0]["text"]
+        assert sent_text == expected_default_prompt, (
+            f"Expected default foreground prompt for question={q_val!r}, got {sent_text!r}"
+        )
+    print("  [OK] analyze_screen schema, default prompt fallback, error propagation, and zero base64 leakage verified.")
 
 
 def test_followup_text_turn_plain_text_compatibility():
-    print("[TEST 9/9] Testing follow-up plain-text turn after analyze_screen tool call...")
+    print("[TEST 9/11] Testing follow-up plain-text turn after analyze_screen tool call...")
     fake_b64 = "FOLLOWUP_TEST_BASE64_BYTES"
     fake_cap = {
         "status": "success",
@@ -343,6 +370,14 @@ def test_followup_text_turn_plain_text_compatibility():
         res2 = llm.groq_brain.process_message("How do I fix that?", history=recorded_history)
         assert res2.text == "Define the missing variable before line 5."
 
+        assert len(mock_create.call_args_list) == 4, (
+            f"Expected 4 total model calls across Turn 1 (3 hops) + Turn 2 (1 hop), got {len(mock_create.call_args_list)}"
+        )
+        assert mock_create.call_args_list[0].kwargs["model"] == "openai/gpt-oss-120b"
+        assert mock_create.call_args_list[1].kwargs["model"] == "qwen/qwen3.8-27b"
+        assert mock_create.call_args_list[2].kwargs["model"] == "openai/gpt-oss-120b"
+        assert mock_create.call_args_list[3].kwargs["model"] == "openai/gpt-oss-120b"
+
         followup_kwargs = mock_create.call_args_list[-1].kwargs
         assert followup_kwargs["model"] == "openai/gpt-oss-120b"
         for m in followup_kwargs["messages"]:
@@ -355,19 +390,263 @@ def test_followup_text_turn_plain_text_compatibility():
     print("  [OK] Follow-up text turn after vision call remained 100% plain-text compatible with openai/gpt-oss-120b.")
 
 
+def test_fast_path_vision_router():
+    print("[TEST 10/11] Testing fast-path vision router hits, guards, and zero OS/meta collisions...")
+
+    vision_hits = [
+        "what is on my screen",
+        "what's on my screen",
+        "what is on my screen?",
+        "read my screen",
+        "analyze my screen",
+        "check my screen",
+        "explain the error on my screen",
+        "mere screen par kya hai",
+        "screen par kya hai",
+        "screen dekh kar batao",
+        "screen padho",
+    ]
+    for phrase in vision_hits:
+        res = main.parse_imperative_os_command(phrase)
+        assert res == {"tool": "analyze_screen", "args": {"question": phrase.strip()}}, (
+            f"Vision fast-path failed for '{phrase}': got {res}"
+        )
+
+    negations = [
+        "don't look at my screen",
+        "do not read my screen",
+        "screen mat dekho",
+        "never check my screen",
+        "stop screen analysis",
+    ]
+    for phrase in negations:
+        res = main.parse_imperative_os_command(phrase)
+        assert res is None, f"Negation guard failed for '{phrase}': got {res}"
+
+    hardware_nouns = [
+        "check my screen brightness",
+        "check my screen resolution",
+        "check my screen recording",
+        "check my screen settings",
+    ]
+    for phrase in hardware_nouns:
+        res = main.parse_imperative_os_command(phrase)
+        assert res is None, f"OS/hardware noun guard failed for '{phrase}': got {res}"
+
+    assert main.parse_imperative_os_command("take a screenshot") == {"tool": "take_screenshot", "args": {}}
+    assert main.parse_imperative_os_command("screenshot lo") == {"tool": "take_screenshot", "args": {}}
+    assert main.parse_imperative_os_command("save my screen") is None
+    assert main.parse_imperative_os_command("lock my screen") == {"tool": "lock_screen", "args": {}}
+
+    meta_queries = [
+        "how does screen vision work?",
+        "what is screen analysis?",
+        "explain screen vision",
+        "where are screenshots saved?",
+    ]
+    for phrase in meta_queries:
+        res = main.parse_imperative_os_command(phrase)
+        assert res is None, f"Meta/informational query '{phrase}' hijacked router: got {res}"
+
+    print("  [OK] Fast-path vision router hits, negation guard, hardware noun guard, and anti-hijack rules verified.")
+
+
+def test_fast_path_vision_execution_and_memory_isolation():
+    print("[TEST 11/11] Testing fast-path vision execution order, HUD normalization, DB resilience & follow-up...")
+
+    fake_b64 = "FASTPATH_SECRET_B64_XYZ"
+    fake_cap = {
+        "status": "success",
+        "base64_image": fake_b64,
+        "data_uri": f"data:image/jpeg;base64,{fake_b64}",
+        "size_kb": 44.0,
+        "dimensions": (1280, 720),
+        "engine": "mss",
+        "capture_ms": 40.0,
+    }
+    long_vision_reply = (
+        "The terminal displays a NameError in server/main.py on line 12. "
+        "Define the missing variable before calling it."
+    )
+
+    async def _run_cases():
+        orig_state = main.manager.current_state
+        orig_loop = main.manager._loop
+        orig_speech = dict(main.last_assistant_speech)
+
+        try:
+            # 1. Fast-path vision success (1 vision API call, 0 gpt-oss-120b hops) + Turn 2 follow-up
+            broadcasted = []
+            call_trace = []
+            persisted_chat = []
+
+            async def _fake_broadcast(msg):
+                broadcasted.append(msg)
+                if msg.get("type") == "STATE_CHANGE":
+                    call_trace.append(f"STATE:{msg['payload']['state']}")
+
+            def _fake_capture():
+                call_trace.append("CAPTURE")
+                return fake_cap
+
+            def _fake_create(**kwargs):
+                call_trace.append(f"LLM:{kwargs['model']}")
+                if kwargs["model"] == "qwen/qwen3.8-27b":
+                    return mock.MagicMock(
+                        choices=[mock.MagicMock(message=mock.MagicMock(content=long_vision_reply))]
+                    )
+                return mock.MagicMock(
+                    choices=[
+                        mock.MagicMock(
+                            message=mock.MagicMock(
+                                content="Initialize the missing variable before line 12.",
+                                tool_calls=None,
+                            )
+                        )
+                    ]
+                )
+
+            def _fake_add_chat(role: str, content: str):
+                persisted_chat.append({"role": role, "content": content})
+
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.screen_vision, "capture_screen_base64", side_effect=_fake_capture),
+                mock.patch.object(main.groq_brain.client.chat.completions, "create", side_effect=_fake_create) as mock_create,
+                mock.patch.object(main.memory_db, "add_chat_message", side_effect=_fake_add_chat),
+                mock.patch.object(main.memory_db, "get_recent_chat", side_effect=lambda limit=6: list(persisted_chat[-limit:])),
+            ):
+                await main.handle_user_command("Explain the error on my screen", is_voice=False)
+
+                assert mock_create.call_count == 1, f"Expected 1 fast-path vision call, got {mock_create.call_count}"
+                assert mock_create.call_args.kwargs["model"] == "qwen/qwen3.8-27b"
+
+                # THINKING must precede capture and vision API inference
+                assert call_trace.index("STATE:THINKING") < call_trace.index("CAPTURE") < call_trace.index("LLM:qwen/qwen3.8-27b")
+
+                # Exactly one user transcript (no duplicates)
+                user_transcripts = [
+                    m for m in broadcasted
+                    if m.get("type") == "TRANSCRIPT" and m["payload"]["role"] == "user"
+                ]
+                assert len(user_transcripts) == 1, f"Duplicate or missing user transcript: {user_transcripts}"
+
+                # Compact HUD TOOL_EXECUTION detail
+                tool_msgs = [m for m in broadcasted if m.get("type") == "TOOL_EXECUTION"]
+                assert tool_msgs == [
+                    {
+                        "type": "TOOL_EXECUTION",
+                        "payload": {
+                            "tool": "analyze_screen",
+                            "status": "success",
+                            "detail": "Analyzed active screen",
+                        },
+                    }
+                ], f"Unexpected TOOL_EXECUTION payload: {tool_msgs}"
+
+                # Plain-text-only memory_db writes
+                assert persisted_chat == [
+                    {"role": "user", "content": "Explain the error on my screen"},
+                    {"role": "assistant", "content": long_vision_reply},
+                ]
+                assert fake_b64 not in json.dumps(persisted_chat)
+                assert "image_url" not in json.dumps(persisted_chat)
+                assert main.manager.current_state == "IDLE"
+
+                # Turn 2 follow-up routes to openai/gpt-oss-120b with plain-text history
+                await main.handle_user_command("How do I fix that?", is_voice=False)
+                assert mock_create.call_count == 2
+                turn2_kwargs = mock_create.call_args_list[1].kwargs
+                assert turn2_kwargs["model"] == "openai/gpt-oss-120b"
+                turn2_serialized = json.dumps(turn2_kwargs["messages"])
+                assert long_vision_reply in turn2_serialized
+                assert "image_url" not in turn2_serialized and fake_b64 not in turn2_serialized
+
+            # 2. Capture failure caps error detail <= 120 chars and skips DB write
+            broadcasted.clear()
+            persisted_chat.clear()
+            long_err = "E" * 160
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.screen_vision, "capture_screen_base64", return_value={"status": "error", "message": long_err}),
+                mock.patch.object(main.memory_db, "add_chat_message", side_effect=_fake_add_chat),
+            ):
+                await main.handle_user_command("read my screen", is_voice=False)
+
+            err_tools = [m["payload"] for m in broadcasted if m.get("type") == "TOOL_EXECUTION"]
+            assert len(err_tools) == 1 and err_tools[0]["status"] == "error"
+            assert len(err_tools[0]["detail"]) == 120 and err_tools[0]["detail"].endswith("...")
+            assert len(persisted_chat) == 0
+            assert main.manager.current_state == "IDLE"
+
+            # 3. Non-fatal SQLite error must not trap UI in THINKING
+            broadcasted.clear()
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.screen_vision, "capture_screen_base64", return_value=fake_cap),
+                mock.patch.object(
+                    main.groq_brain.client.chat.completions,
+                    "create",
+                    return_value=mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content="Terminal shows ready."))]),
+                ),
+                mock.patch.object(main.memory_db, "add_chat_message", side_effect=RuntimeError("database is locked")),
+            ):
+                await main.handle_user_command("what is on my screen", is_voice=False)
+
+            assert main.manager.current_state == "IDLE", f"UI stuck after SQLite failure: {main.manager.current_state}"
+            asst_msgs = [m["payload"]["text"] for m in broadcasted if m.get("type") == "TRANSCRIPT" and m["payload"]["role"] == "assistant"]
+            assert asst_msgs == ["Terminal shows ready."]
+
+            # 4. 3-hop LLM fallback path normalizes analyze_screen TOOL_EXECUTION detail
+            broadcasted.clear()
+            fallback_result = main.LLMResult(
+                text="Try defining the variable first.",
+                tool_events=[
+                    {"tool": "analyze_screen", "status": "success", "detail": long_vision_reply},
+                    {"tool": "analyze_screen", "status": "error", "detail": "F" * 160},
+                ],
+            )
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.groq_brain, "process_message", return_value=fallback_result),
+            ):
+                await main.handle_user_command("How do I fix the error on my screen?", is_voice=False)
+
+            fb_tools = [m["payload"] for m in broadcasted if m.get("type") == "TOOL_EXECUTION"]
+            assert fb_tools == [
+                {"tool": "analyze_screen", "status": "success", "detail": "Analyzed active screen"},
+                {"tool": "analyze_screen", "status": "error", "detail": ("F" * 117) + "..."},
+            ], f"Fallback HUD detail normalization failed: {fb_tools}"
+            assert main.manager.current_state == "IDLE"
+
+        finally:
+            main.manager.current_state = orig_state
+            main.manager._loop = orig_loop
+            main.last_assistant_speech.clear()
+            main.last_assistant_speech.update(orig_speech)
+
+    asyncio.run(_run_cases())
+    print("  [OK] Fast-path vision execution order, HUD normalization, DB resilience, and follow-up verified.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO In-Memory Screen Vision Verification Suite")
     print("==================================================")
-    test_live_capture_steady_state_and_zero_disk_io()
-    test_color_channel_integrity()
-    test_resize_aspect_ratio_and_no_upscale()
-    test_imagegrab_fallback_path()
-    test_total_capture_failure_path()
-    test_dual_model_config_defaults()
-    test_process_vision_message_isolation_and_sanitization()
-    test_analyze_screen_tool_contract()
-    test_followup_text_turn_plain_text_compatibility()
-    print("\n==================================================")
-    print("  ALL 9 SCREEN VISION & DUAL-MODEL TESTS PASSED [OK]")
-    print("==================================================")
+    try:
+        test_live_capture_steady_state_and_zero_disk_io()
+        test_color_channel_integrity()
+        test_resize_aspect_ratio_and_no_upscale()
+        test_imagegrab_fallback_path()
+        test_total_capture_failure_path()
+        test_dual_model_config_defaults()
+        test_process_vision_message_isolation_and_sanitization()
+        test_analyze_screen_tool_contract()
+        test_followup_text_turn_plain_text_compatibility()
+        test_fast_path_vision_router()
+        test_fast_path_vision_execution_and_memory_isolation()
+        print("\n==================================================")
+        print("  ALL 11 SCREEN VISION, FAST-PATH & DUAL-MODEL TESTS PASSED [OK]")
+        print("==================================================")
+    finally:
+        main.tts_worker.shutdown()
