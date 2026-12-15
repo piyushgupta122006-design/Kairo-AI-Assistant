@@ -199,6 +199,10 @@ def test_process_vision_message_isolation_and_sanitization():
     assert kwargs["model"] == "qwen/qwen3.8-27b", f"Expected vision model, got {kwargs['model']}"
     assert kwargs["max_tokens"] == 300
     assert len(kwargs["messages"]) == 2
+    sys_prompt_text = kwargs["messages"][0]["content"]
+    assert "English" in sys_prompt_text and "Hindi or Hinglish" in sys_prompt_text, (
+        f"Vision system prompt missing English spoken lock: {sys_prompt_text}"
+    )
     assert kwargs["messages"][1]["content"][1]["image_url"]["url"] == fake_data_uri
     mock_add_chat.assert_not_called()
 
@@ -308,7 +312,22 @@ def test_analyze_screen_tool_contract():
         assert sent_text == expected_default_prompt, (
             f"Expected default foreground prompt for question={q_val!r}, got {sent_text!r}"
         )
-    print("  [OK] analyze_screen schema, default prompt fallback, error propagation, and zero base64 leakage verified.")
+
+    # 6. LLM TOOL_REGISTRY['take_screenshot'] omits local file paths (no disk clutter via mock)
+    fake_shot = {
+        "status": "success",
+        "filename": "screenshot_mock.png",
+        "path": r"C:\Users\TEST\screenshot_mock.png",
+        "filepath": r"C:\Users\TEST\screenshot_mock.png",
+        "message": "Screenshot captured successfully.",
+    }
+    with mock.patch.object(llm.os_control, "take_screenshot", return_value=fake_shot) as mock_os_shot:
+        llm_shot = llm.TOOL_REGISTRY["take_screenshot"]()
+    mock_os_shot.assert_called_once()
+    assert llm_shot == {"status": "success", "message": "Screenshot captured successfully."}
+    assert "path" not in llm_shot and "filepath" not in llm_shot and "filename" not in llm_shot
+    assert "path" in fake_shot
+    print("  [OK] analyze_screen schema, default prompt fallback, screenshot path stripping, and zero base64 leakage verified.")
 
 
 def test_followup_text_turn_plain_text_compatibility():
@@ -397,6 +416,11 @@ def test_fast_path_vision_router():
         "what is on my screen",
         "what's on my screen",
         "what is on my screen?",
+        "what is open on my screen",
+        "what window is currently open on my screen",
+        "what's wrong on my screen",
+        "what error is on my screen",
+        "what do you see on my screen",
         "read my screen",
         "analyze my screen",
         "check my screen",
@@ -411,6 +435,11 @@ def test_fast_path_vision_router():
         assert res == {"tool": "analyze_screen", "args": {"question": phrase.strip()}}, (
             f"Vision fast-path failed for '{phrase}': got {res}"
         )
+
+    # Telemetry precedence over fast-path vision
+    assert main.parse_imperative_os_command("check CPU on my screen") == {"tool": "get_cpu", "args": {}}
+    assert main.parse_imperative_os_command("check RAM on my screen") == {"tool": "get_ram", "args": {}}
+    assert main.parse_imperative_os_command("check battery on my screen") == {"tool": "get_battery", "args": {}}
 
     negations = [
         "don't look at my screen",
@@ -441,6 +470,8 @@ def test_fast_path_vision_router():
     meta_queries = [
         "how does screen vision work?",
         "what is screen analysis?",
+        "what happens on the screen",
+        "what shortcut on my screen",
         "explain screen vision",
         "where are screenshots saved?",
     ]
@@ -448,7 +479,7 @@ def test_fast_path_vision_router():
         res = main.parse_imperative_os_command(phrase)
         assert res is None, f"Meta/informational query '{phrase}' hijacked router: got {res}"
 
-    print("  [OK] Fast-path vision router hits, negation guard, hardware noun guard, and anti-hijack rules verified.")
+    print("  [OK] Fast-path vision router hits, telemetry precedence, negation/hardware guards, and anti-hijack rules verified.")
 
 
 def test_fast_path_vision_execution_and_memory_isolation():
@@ -618,6 +649,78 @@ def test_fast_path_vision_execution_and_memory_isolation():
                 {"tool": "analyze_screen", "status": "error", "detail": ("F" * 117) + "..."},
             ], f"Fallback HUD detail normalization failed: {fb_tools}"
             assert main.manager.current_state == "IDLE"
+
+            # 5. Selective Echo Guard: blocks echoed voice vision, allows text/non-echo voice & OS tools
+            import time as _time
+            broadcasted.clear()
+            persisted_chat.clear()
+            main.last_assistant_speech["text"] = "Let me know if you want me to read my screen or check another window."
+            main.last_assistant_speech["timestamp"] = _time.monotonic()
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.screen_vision, "capture_screen_base64", return_value=fake_cap) as mock_echo_cap,
+                mock.patch.object(main.groq_brain.client.chat.completions, "create") as mock_echo_create,
+                mock.patch.object(main.memory_db, "add_chat_message", side_effect=_fake_add_chat),
+            ):
+                await main.handle_user_command("read my screen", is_voice=True)
+
+            mock_echo_cap.assert_not_called()
+            mock_echo_create.assert_not_called()
+            assert broadcasted == [{"type": "STATE_CHANGE", "payload": {"state": "IDLE"}}], (
+                f"Echoed voice vision should only emit IDLE, got {broadcasted}"
+            )
+
+            # Same text via typed input (is_voice=False) still executes fast-path vision
+            broadcasted.clear()
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.screen_vision, "capture_screen_base64", return_value=fake_cap),
+                mock.patch.object(
+                    main.groq_brain.client.chat.completions,
+                    "create",
+                    return_value=mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content="Text vision ok."))]),
+                ),
+                mock.patch.object(main.memory_db, "add_chat_message", side_effect=_fake_add_chat),
+            ):
+                await main.handle_user_command("read my screen", is_voice=False)
+            assert any(m.get("type") == "TOOL_EXECUTION" for m in broadcasted)
+
+            # Non-echo voice vision command executes normally and triggers TTS
+            broadcasted.clear()
+            main.last_assistant_speech["text"] = "CPU is at 25 percent."
+            main.last_assistant_speech["timestamp"] = _time.monotonic()
+            spoken_texts = []
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.screen_vision, "capture_screen_base64", return_value=fake_cap),
+                mock.patch.object(
+                    main.groq_brain.client.chat.completions,
+                    "create",
+                    return_value=mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content="Editor window is active."))]),
+                ),
+                mock.patch.object(main.memory_db, "add_chat_message", side_effect=_fake_add_chat),
+                mock.patch.object(main.tts_worker, "speak", side_effect=lambda txt, **kw: spoken_texts.append(txt)),
+            ):
+                await main.handle_user_command("what is on my screen", is_voice=True)
+            assert spoken_texts == ["Editor window is active."]
+            assert any(m.get("type") == "TOOL_EXECUTION" for m in broadcasted)
+
+            # stop_assistant and fast-path OS tools stay exempt from echo discard
+            broadcasted.clear()
+            main.last_assistant_speech["text"] = "stop and set volume to 50"
+            main.last_assistant_speech["timestamp"] = _time.monotonic()
+            mock_set_vol = mock.MagicMock(return_value={"status": "success", "message": "Volume set to 50%"})
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.object(main.tts_worker, "stop_speaking") as mock_stop_tts,
+                mock.patch.object(main.stt_recorder, "stop_barge_in_monitor"),
+                mock.patch.dict(main.DIRECT_TOOL_REGISTRY, {"set_volume": mock_set_vol}),
+                mock.patch.object(main.tts_worker, "speak"),
+            ):
+                await main.handle_user_command("stop", is_voice=True)
+                mock_stop_tts.assert_called_once()
+                await main.handle_user_command("set volume to 50", is_voice=True)
+                mock_set_vol.assert_called_once_with(level=50)
 
         finally:
             main.manager.current_state = orig_state

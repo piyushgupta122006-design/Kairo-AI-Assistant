@@ -281,11 +281,20 @@ def analyze_screen_tool(question: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
+def take_screenshot_tool() -> Dict[str, Any]:
+    """Capture a screenshot via os_control while stripping raw local file paths from LLM context."""
+    res = os_control.take_screenshot()
+    return {
+        "status": res.get("status", "error"),
+        "message": res.get("message", ""),
+    }
+
+
 TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "set_volume": os_control.set_volume,
     "mute_volume": os_control.mute_volume,
     "lock_screen": os_control.lock_screen,
-    "take_screenshot": os_control.take_screenshot,
+    "take_screenshot": take_screenshot_tool,
     "launch_app": os_control.launch_app,
     "create_reminder": reminders.create_reminder_tool,
     "list_reminders": reminders.list_reminders_tool,
@@ -317,6 +326,7 @@ SCREEN CAPTURE VS SCREEN VISION:
 CRITICAL TOOL CALLING RULES:
 - IMPERATIVE ACTION: When the user requests an action, call the exact tool function in snake_case (e.g. set_volume, lock_screen, take_screenshot, analyze_screen, mute_volume, launch_app). NEVER use spaces in tool names (use 'set_volume', NEVER 'set volume'). NEVER respond claiming an action was completed without issuing the tool call.
 - INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text.
+- NEGATIVE COMMAND: Whenever the user expresses negation or asks NOT to perform an action (e.g., 'don't', 'do not', 'never', 'mat', 'nahi', 'stop', "don't see the screen", 'screen mat dekho'), NEVER invoke any OS or vision action tool (take_screenshot, analyze_screen, lock_screen, set_volume, mute_volume, launch_app). Acknowledge briefly in plain text that no action was taken.
 - STRICT TOOL CALL FORMAT: NEVER output raw XML tags, markdown blocks, or text prefixes like `<tool_call>` or `call:`. Strictly use the native API function calling structure."""
 
 DOC_INQUIRY_TERMS = {
@@ -395,8 +405,9 @@ class GroqBrain:
         """
         vision_system_prompt = (
             "You are Kairo's visual screen analyzer. Focus ONLY on the active foreground window "
-            "and the user's specific question. Answer in at most 2 concise plain spoken sentences "
-            "with zero markdown, zero bullet points, zero headings, and zero filler."
+            "and the user's specific question. Always respond in clear, natural English for spoken "
+            "voice synthesis, even if the user asks in Hindi or Hinglish. Answer in at most 2 concise "
+            "plain spoken sentences with zero markdown, zero bullet points, zero headings, and zero filler."
         )
         user_prompt = (
             prompt.strip()

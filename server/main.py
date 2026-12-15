@@ -114,7 +114,32 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b", clean):
         return None
 
-    # 2. Fast-Path Screen Vision (English & Hinglish)
+    # 2. Granular & Full System Telemetry (evaluated before Vision so "check CPU on my screen" stays local)
+    if not re.search(r"\bexplain\b", clean):
+        # CPU specific telemetry
+        if re.search(
+            r"\b(?:cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:kitna\s+)?cpu\s*usage|(?:check|show(?:\s+me)?|tell\s+me|get)\s+(?:the\s+|my\s+)?cpu)\b",
+            clean,
+        ):
+            return {"tool": "get_cpu", "args": {}}
+
+        # RAM / Memory specific telemetry
+        if re.search(
+            r"\b(?:(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left)|(?:kitna\s+)?(?:ram|memory)\s*usage|(?:check|show(?:\s+me)?|tell\s+me|get)\s+(?:the\s+|my\s+)?(?:ram|memory))\b",
+            clean,
+        ):
+            return {"tool": "get_ram", "args": {}}
+
+        # Full System Telemetry (handles 'tell me system status', 'system status?', 'system stats', 'and the system set us')
+        if re.search(r"\b(?:system\s*(?:status|stats|state|set\s*us|health|metrics|report))\b", clean):
+            return {"tool": "system_status", "args": {}}
+
+        # Battery Telemetry (handles 'battery status?', 'battery kitni hai?', 'laptop charge')
+        if re.search(r"\b(?:battery(?:\s*(?:status|percentage|percent|level|kitni\s*hai|kya\s*hai|life|check))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge)\b", clean):
+            if not re.search(r"\b(work|works|working|made|invented|type|types|history)\b", clean):
+                return {"tool": "get_battery", "args": {}}
+
+    # 3. Fast-Path Screen Vision (English & Hinglish)
     # Evaluated before generic "explain" / "what" LLM guards so "explain the error on my screen"
     # and "what is on my screen" route directly to qwen/qwen3.8-27b (1 API hop instead of 3).
     # Excludes disk-save screenshots, lock-screen, OS/hardware screen nouns, and meta vision queries.
@@ -123,11 +148,16 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
         clean,
     ):
         _screen_noun_guard = r"(?!\s+(?:brightness|resolution|time|timeout|size|refresh|recording|settings?))"
+        _vision_noun_or_state = (
+            r"(?:the|this|that|an?|error|issue|bug|warning|message|text|code|"
+            r"window|app|page|dialog|popup|alert|happening|shown|displayed|written|visible|going|"
+            r"open|currently|running|wrong|active|selected)"
+        )
         vision_patterns = [
             rf"\b(?:read|analyze|analyse|inspect|check|scan|describe|summarize|summarise|look\s+at)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
             rf"\b(?:read|analyze|analyse|inspect|check|explain|debug|describe|summarize|summarise|tell\s+me|show(?:\s+me)?)\s+(?:what(?:'s|s|\s+is|\s+are)\s+)?(?:[\w']+\s+){{0,5}}(?:on|in)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
             rf"\bexplain\s+(?:my|this)\s+screen\b{_screen_noun_guard}",
-            rf"\bwhat(?:'s|s|\s+is|\s+are|\s+[\w]+\s+is|\s+do\s+you\s+see|\s+can\s+you\s+see)?\s+(?:[\w']+\s+){{0,3}}(?:on|shown\s+on|displayed\s+on)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
+            rf"\bwhat(?:'s|s|\s+is|\s+are|\s+(?:error|issue|bug|warning|message|text|code|window|app|page)\s+is|\s+(?:do|can)\s+you\s+see)\s+(?:{_vision_noun_or_state}\s+){{0,3}}(?:on|in)\s+(?:the\s+|my\s+|this\s+)?screen\b{_screen_noun_guard}",
             r"\b(?:kya\s+)?(?:mere|meri|mera|the|my|is)?\s*screen\s+(?:par|pe|me|mein)\s+(?:kya|kaun|kon|kuch|error|likha)\b",
             r"\b(?:mere|meri|mera|the|my|is)?\s*screen\s+(?:dekh(?:\s*(?:kar|ke|lo))?|dekhkar|dekhke|dekho|padh(?:\s*(?:kar|ke|lo))?|padhkar|padhke|padho|check\s*karo|analyze\s*karo|analyse\s*karo|inspect\s*karo|samjhao|batao)\b",
         ]
@@ -137,37 +167,19 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     if re.search(r"\bexplain\b", clean):
         return None
 
-    # 2. Granular & Full System Telemetry
-    # CPU specific telemetry
-    if re.search(r"\b(?:cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:kitna\s+)?cpu\s*usage)\b", clean):
-        return {"tool": "get_cpu", "args": {}}
-
-    # RAM / Memory specific telemetry
-    if re.search(r"\b(?:(?:ram|memory)\s*(?:usage|utilization|status|percentage|percent|available|left)|(?:kitna\s+)?(?:ram|memory)\s*usage)\b", clean):
-        return {"tool": "get_ram", "args": {}}
-
-    # Full System Telemetry (handles 'tell me system status', 'system status?', 'system stats', 'and the system set us')
-    if re.search(r"\b(?:system\s*(?:status|stats|state|set\s*us|health|metrics|report))\b", clean):
-        return {"tool": "system_status", "args": {}}
-
-    # Battery Telemetry (handles 'battery status?', 'battery kitni hai?', 'laptop charge')
-    if re.search(r"\b(?:battery(?:\s*(?:status|percentage|percent|level|kitni\s*hai|kya\s*hai|life|check))?|(?:kitna\s+)?(?:battery\s+)?charge(?:\s*kitna\s*hai)?|laptop\s+charge)\b", clean):
-        if not re.search(r"\b(work|works|working|made|invented|type|types|history)\b", clean):
-            return {"tool": "get_battery", "args": {}}
-
-    # 3. Informational question check — non-telemetry questions should route to LLM
+    # 4. Informational question check — non-telemetry, non-vision questions should route to LLM
     if re.search(r"^(where|how|why|what|when|which|kahan|kaise|kyun|kya)\b", clean):
         return None
 
-    # 3. Screen Lock: e.g. "lock screen", "lock the pc", "screen lock", "lock workstation"
+    # 5. Screen Lock: e.g. "lock screen", "lock the pc", "screen lock", "lock workstation"
     if re.search(r"\b(lock\s*(?:the\s+|my\s+)?(screen|pc|workstation)|screen\s*lock)\b", clean):
         return {"tool": "lock_screen", "args": {}}
 
-    # 4. Screenshot: e.g. "take a screenshot", "capture screen", "screenshot", "ek screenshot", "screenshot lo"
+    # 6. Screenshot: e.g. "take a screenshot", "capture screen", "screenshot", "ek screenshot", "screenshot lo"
     if re.search(r"\b(?:take\s*(?:a\s*)?screenshot|capture\s*(?:the\s+)?(?:screen|screenshot)|(?:ek\s+)?screenshot(?:\s*(?:lo|kheecho|capture))?)\b", clean):
         return {"tool": "take_screenshot", "args": {}}
 
-    # 5. Mute / Unmute & Phonetic Mishearings (e.g. "mute", "unmute", "mute volume", "mu to volume", "mute karo", "volume mute", "awaaz band", "awaaz chalu")
+    # 7. Mute / Unmute & Phonetic Mishearings (e.g. "mute", "unmute", "mute volume", "mu to volume", "mute karo", "volume mute", "awaaz band", "awaaz chalu")
     mute_pattern = r"\b(?:mute(?:\s*(?:the\s+)?volume|\s*kar\s*(?:o|do))?|volume\s*mute|mu\s*to\s*volume|unmute(?:\s*(?:the\s+)?volume|\s*kar\s*(?:o|do))?|awaaz\s*(?:band|chalu))\b"
     mute_match = re.search(mute_pattern, clean)
     if mute_match:
@@ -181,7 +193,7 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
             state = None
         return {"tool": "mute_volume", "args": {"state": state}}
 
-    # 6. Volume Set: e.g. "set volume to 50", "set system volume to 40", "volume 70"
+    # 8. Volume Set: e.g. "set volume to 50", "set system volume to 40", "volume 70"
     vol_match = re.search(r"\b(?:set\s*(?:the\s+|system\s+|master\s+|sound\s+)?volume\s*(?:to\s*)?(\d+)|volume\s*(\d+))\b", clean)
     if vol_match:
         val_str = vol_match.group(1) or vol_match.group(2)
@@ -191,7 +203,7 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
         except ValueError:
             pass
 
-    # 7. App Launch (English & Hinglish): e.g. "open chrome", "notepad kholo", "launch vs code", "calculator chalu karo"
+    # 9. App Launch (English & Hinglish): e.g. "open chrome", "notepad kholo", "launch vs code", "calculator chalu karo"
     app_patterns = [
         r"\b(?:open|launch|start|run)\s+(chrome|browser|vs\s*code|code|notepad|calc|calculator|explorer|file\s*explorer|terminal|cmd)\b",
         r"\b(chrome|browser|vs\s*code|code|notepad|calc|calculator|explorer|file\s*explorer|terminal|cmd)\s+(?:kholo|chalu\s*karo|open\s*karo)\b",
@@ -216,7 +228,7 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
             canonical_app = app_mapping.get(raw_app, raw_app)
             return {"tool": "launch_app", "args": {"app_name": canonical_app}}
 
-    # 8. Test Toast Notification: e.g. "test notification", "send toast", "test toast", "notification test", "notification bhejo"
+    # 10. Test Toast Notification: e.g. "test notification", "send toast", "test toast", "notification test", "notification bhejo"
     if re.search(r"\b(?:test\s+(?:a\s+)?notification|send\s+(?:a\s+)?toast|test\s+toast|notification\s+(?:test|bhejo|dikhao))\b", clean):
         return {"tool": "send_toast", "args": {"title": "Kairo Assistant", "message": "Test notification from Kairo!"}}
 
@@ -422,6 +434,21 @@ async def _deliver_assistant_response(text: str, is_voice: bool) -> None:
         await manager.set_state("IDLE")
 
 
+def _should_discard_voice_echo(clean_text: str, is_voice: bool) -> bool:
+    """Return True when a voice transcript echoes Kairo's own TTS speech within 30s."""
+    if not is_voice:
+        return False
+    now = time.monotonic()
+    if now - last_assistant_speech["timestamp"] > 30.0:
+        return False
+    is_reminder_intent = bool(re.search(r"\b(remind|reminder|alarm|timer|yad|yaad)\b", clean_text.lower()))
+    return is_acoustic_echo_of_assistant(
+        clean_text,
+        last_assistant_speech["text"],
+        is_reminder=is_reminder_intent,
+    )
+
+
 async def handle_user_command(text: str, is_voice: bool = False) -> None:
     """
     Process incoming user voice or text command.
@@ -439,7 +466,8 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
 
     try:
         # 1. Fast-Path Deterministic Intent Router for Imperative OS & Vision Actions
-        # Evaluated first: legitimate user OS commands must NEVER be discarded as echo!
+        # Evaluated first: stop_assistant and fast-path OS tools are exempt from echo discard;
+        # fast-path vision still passes the Lexical Echo Guard to prevent TTS-bleed loops.
         fast_tool = parse_imperative_os_command(clean_text)
         if fast_tool:
             tool_name = fast_tool["tool"]
@@ -452,9 +480,15 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
                 await manager.set_state("IDLE")
                 return
 
-            await manager.broadcast_transcript(role="user", text=clean_text)
-
             if tool_name == "analyze_screen":
+                if _should_discard_voice_echo(clean_text, is_voice):
+                    logger.warning(
+                        f"Discarded acoustic speaker echo matching fast-path vision trigger: '{clean_text}'"
+                    )
+                    await manager.set_state("IDLE")
+                    return
+
+                await manager.broadcast_transcript(role="user", text=clean_text)
                 await manager.set_state("THINKING")
                 vision_question = args.get("question") or clean_text
                 logger.info(f"Fast-path vision command matched: '{clean_text}'")
@@ -499,6 +533,7 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
                 await _deliver_assistant_response(summary, is_voice=is_voice)
                 return
 
+            await manager.broadcast_transcript(role="user", text=clean_text)
             handler = DIRECT_TOOL_REGISTRY.get(tool_name)
             if handler:
                 logger.info(f"Fast-path OS command matched: '{clean_text}' -> {tool_name}({args})")
@@ -516,15 +551,12 @@ async def handle_user_command(text: str, is_voice: bool = False) -> None:
                 return
 
         # 2. Lexical Echo Cancellation Guard for LLM queries: filter acoustic speaker feedback within 30s
-        now = time.monotonic()
-        if is_voice and (now - last_assistant_speech["timestamp"] <= 30.0):
-            is_reminder_intent = bool(re.search(r"\b(remind|reminder|alarm|timer|yad|yaad)\b", clean_text.lower()))
-            if is_acoustic_echo_of_assistant(clean_text, last_assistant_speech["text"], is_reminder=is_reminder_intent):
-                logger.warning(
-                    f"Discarded acoustic speaker echo matching assistant's own utterance: '{clean_text}'"
-                )
-                await manager.set_state("IDLE")
-                return
+        if _should_discard_voice_echo(clean_text, is_voice):
+            logger.warning(
+                f"Discarded acoustic speaker echo matching assistant's own utterance: '{clean_text}'"
+            )
+            await manager.set_state("IDLE")
+            return
 
         await manager.broadcast_transcript(role="user", text=clean_text)
 

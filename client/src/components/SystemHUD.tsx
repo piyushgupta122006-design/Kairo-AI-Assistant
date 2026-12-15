@@ -46,7 +46,7 @@ export const SystemHUD: React.FC<SystemHUDProps> = ({
         </div>
 
         {/* Badges: WS Connection & Model */}
-        <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+        <div className="grid grid-cols-1 2xl:grid-cols-2 gap-2 text-xs font-mono">
           {/* WS Connection Pill */}
           <div className="min-w-0 p-2 rounded-lg bg-black/40 border border-surface-border flex flex-col space-y-1">
             <span className="text-[9px] text-hud-dim uppercase tracking-wider">WebSocket</span>

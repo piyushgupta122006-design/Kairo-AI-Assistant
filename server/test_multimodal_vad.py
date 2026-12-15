@@ -16,6 +16,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from server.config import settings
+import server.core.llm as server_llm
 from server.core.llm import SYSTEM_PROMPT, TOOL_REGISTRY, groq_brain
 from server.core.stt import STTRecorder, stt_recorder, compute_voice_band_ratio, WHISPER_HALLUCINATIONS, WHISPER_CONTEXT_PROMPT
 from server.core.tts import TTSWorker, tts_worker
@@ -336,6 +337,10 @@ def test_whisper_hallucination_filter():
     assert "uploaded file" in WHISPER_CONTEXT_PROMPT
     assert "document" in WHISPER_CONTEXT_PROMPT
     assert "PDF" in WHISPER_CONTEXT_PROMPT
+    assert "what is on my screen" in WHISPER_CONTEXT_PROMPT
+    assert "analyze screen" in WHISPER_CONTEXT_PROMPT
+    assert "mere screen par kya hai" in WHISPER_CONTEXT_PROMPT
+    assert "screen mat dekho" in WHISPER_CONTEXT_PROMPT
 
     with mock.patch.object(recorder.client.audio.transcriptions, "create") as mock_create:
         mock_create.return_value = mock.MagicMock(text="system status")
@@ -458,11 +463,15 @@ def test_negation_safe_and_app_launch_router():
         assert parse_imperative_os_command(q) is None, f"Question '{q}' should return None"
     print("  [OK] Informational questions and document queries correctly bypass fast-path to LLM.")
 
-    # 4b. Telemetry questions route directly to fast-path tools
+    # 4b. Telemetry questions route directly to fast-path tools (including "... on my screen")
     assert parse_imperative_os_command("cpu usage?") == {"tool": "get_cpu", "args": {}}
     assert parse_imperative_os_command("ram usage?") == {"tool": "get_ram", "args": {}}
     assert parse_imperative_os_command("tell me system status") == {"tool": "system_status", "args": {}}
     assert parse_imperative_os_command("battery kitni hai?") == {"tool": "get_battery", "args": {}}
+    assert parse_imperative_os_command("check CPU on my screen") == {"tool": "get_cpu", "args": {}}
+    assert parse_imperative_os_command("check RAM on my screen") == {"tool": "get_ram", "args": {}}
+    assert parse_imperative_os_command("check battery on my screen") == {"tool": "get_battery", "args": {}}
+    assert parse_imperative_os_command("what happens on the screen") is None
     print("  [OK] Telemetry queries with punctuation and questions route directly to fast-path tools.")
 
     # 5. DIRECT_TOOL_REGISTRY verification
@@ -505,10 +514,27 @@ def test_os_control_and_llm_rules():
         assert "filepath" in res_shot or "path" in res_shot
     print(f"  [OK] take_screenshot returned status: {res_shot.get('status')}")
 
+    # 3b. LLM TOOL_REGISTRY["take_screenshot"] strips path/filepath (mocked to avoid disk PNG clutter)
+    import unittest.mock as mock
+    fake_shot = {
+        "status": "success",
+        "filename": "screenshot_mock.png",
+        "path": r"C:\Users\TEST\screenshot_mock.png",
+        "filepath": r"C:\Users\TEST\screenshot_mock.png",
+        "message": "Screenshot captured successfully.",
+    }
+    with mock.patch.object(server_llm.os_control, "take_screenshot", return_value=fake_shot) as mock_os_shot:
+        llm_shot = TOOL_REGISTRY["take_screenshot"]()
+    mock_os_shot.assert_called_once()
+    assert llm_shot == {"status": "success", "message": "Screenshot captured successfully."}
+    assert "path" not in llm_shot and "filepath" not in llm_shot
+    assert "path" in fake_shot
+
     # 4. LLM system prompt rules
     assert "CRITICAL TOOL CALLING RULES:" in SYSTEM_PROMPT
     assert "IMPERATIVE ACTION:" in SYSTEM_PROMPT
     assert "INFORMATIONAL QUERY:" in SYSTEM_PROMPT
+    assert "NEGATIVE COMMAND:" in SYSTEM_PROMPT
     assert "CONCISE SPOKEN RESPONSES:" in SYSTEM_PROMPT
     assert "under 2 concise sentences" in SYSTEM_PROMPT
     assert "STRICT TOOL CALL FORMAT:" in SYSTEM_PROMPT
