@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 7 (Screen Intelligence & Multimodal Vision Bridge)
-- **Last Completed Task:** Task 7.2: Dual-Model Configuration & Groq Vision Inference Dispatcher (`c53a8a1`)
+- **Last Completed Task:** Task 7.4: Live Voice Vision Hardening, Negation/Path-Leak Fix, Telemetry Precedence & Narrow-HUD Fix (`050d4a0`)
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -414,6 +414,22 @@
   - Frontend HUD (`client/src/App.tsx` and `client/src/components/SystemHUD.tsx`) still hardcodes `modelName="qwen/qwen3.8-27b"` (queued for Task 7.3).
   - Advisory in `server/core/tts.py`: `_worker_loop` calls `_execute_purge()` while holding non-reentrant `self._lock` if `item_gen < self._generation` triggers after dequeue (rare race; untouched out of scope).
   - `docs/RULES.md` still contains the legacy `llama-3.3-70b-versatile` constraint note.
+
+- **2026-12-15:** Task 7.3: Fast-Path Vision Router & Dual-Model HUD Sync (`6312dd7`):
+  - `server/main.py`: Added 1-hop fast-path screen vision rules (`analyze_screen`) in `parse_imperative_os_command()` routing directly to `screen_vision.capture_screen_base64()` + `groq_brain.process_vision_message()` (live 1-hop baseline `~2.2–2.5s` steady-state, 1 Groq POST), persisting plain-text turns in `memory_db`, and extracting shared `_format_hud_tool_detail()` & `_deliver_assistant_response()`.
+  - `client/src/App.tsx` & `client/src/components/SystemHUD.tsx`: Synced Brain Model pill to `"gpt-oss + qwen3.8"` with `min-w-0` truncation and full-model hover tooltip (`Primary: openai/gpt-oss-120b | Vision: qwen/qwen3.8-27b`).
+  - `server/test_screen_vision.py`: Expanded from 9 to 11/11 tests (`test_fast_path_vision_router`, `test_fast_path_vision_execution_and_memory_isolation`).
+
+- **2026-12-15:** Task 7.4: Live Voice Vision Hardening & Regression Fixes (`050d4a0`):
+  - `server/main.py`: Evaluated Telemetry (`get_cpu`, `get_ram`, `system_status`, `get_battery`) ahead of Vision, tightened Pattern 4 (`_vision_noun_or_state`) so meta queries like `"what happens on the screen"` bypass vision, and gated fast-path voice vision with `_should_discard_voice_echo()` while keeping `stop_assistant` and OS fast-path tools exempt.
+  - `server/core/llm.py` & `server/core/stt.py`: Added `NEGATIVE COMMAND:` rule in `SYSTEM_PROMPT`, `take_screenshot_tool()` wrapper stripping `path`/`filepath` from LLM context (keeping `os_control.take_screenshot()` intact), English-only SAPI5 output lock in `process_vision_message()`, and vision/Hinglish phrases (`what is on my screen, analyze screen, mere screen par kya hai, screen mat dekho`) in `WHISPER_CONTEXT_PROMPT`; updated `test_multimodal_vad.py` and `test_screen_vision.py`.
+  - `client/src/components/SystemHUD.tsx`: Switched HUD badge container to `grid-cols-1 2xl:grid-cols-2` for narrow-viewport stacking; verified across live host, browser, and voice tests.
+
+- **2026-12-15:** Known Deferred Follow-Ups (Post-Task 7.4):
+  - Speaker-bleed self-barge-in during TTS (`RMS ~2292, Ratio ~2.92` without headphones) and STT single/repeated-character junk leaks (`'I.'`, `'A. A. A. A.'`) not caught by fixed hallucination phrases.
+  - Occasional Groq Vision API queue/retry latency spike (`~36.8s` observed once vs `~2.2–2.5s` normal steady-state).
+  - Stale `llama-3.3-70b-versatile` reference in `.agents/rules/kairo-ai-assistent.md` (auto-loaded in new threads) and `docs/RULES.md`, plus missing repo `README.md`.
+  - Phase 8 UI redesign target: lightweight Neural Hub hybrid layout (real Kairo modules + permanent live transcript panel, no GPU-heavy 3D lag).
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
