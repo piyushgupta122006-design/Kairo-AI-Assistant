@@ -421,14 +421,15 @@
   - `server/test_screen_vision.py`: Expanded from 9 to 11/11 tests (`test_fast_path_vision_router`, `test_fast_path_vision_execution_and_memory_isolation`).
 
 - **2026-12-15:** Task 7.4: Live Voice Vision Hardening & Regression Fixes (`050d4a0`):
-  - `server/main.py`: Evaluated Telemetry (`get_cpu`, `get_ram`, `system_status`, `get_battery`) ahead of Vision, tightened Pattern 4 (`_vision_noun_or_state`) so meta queries like `"what happens on the screen"` bypass vision, and gated fast-path voice vision with `_should_discard_voice_echo()` while keeping `stop_assistant` and OS fast-path tools exempt.
+  - `server/main.py`: Evaluated Telemetry (`get_cpu`, `get_ram`, `system_status`, `get_battery`) ahead of Vision, tightened Pattern 4 (`_vision_noun_or_state`) so meta queries like `"what happens on the screen"` bypass fast-path vision, and gated fast-path voice vision with `_should_discard_voice_echo()` while keeping `stop_assistant` and OS fast-path tools exempt.
   - `server/core/llm.py` & `server/core/stt.py`: Added `NEGATIVE COMMAND:` rule in `SYSTEM_PROMPT`, `take_screenshot_tool()` wrapper stripping `path`/`filepath` from LLM context (keeping `os_control.take_screenshot()` intact), English-only SAPI5 output lock in `process_vision_message()`, and vision/Hinglish phrases (`what is on my screen, analyze screen, mere screen par kya hai, screen mat dekho`) in `WHISPER_CONTEXT_PROMPT`; updated `test_multimodal_vad.py` and `test_screen_vision.py`.
   - `client/src/components/SystemHUD.tsx`: Switched HUD badge container to `grid-cols-1 2xl:grid-cols-2` for narrow-viewport stacking; verified across live host, browser, and voice tests.
 
 - **2026-12-15:** Known Deferred Follow-Ups (Post-Task 7.4):
   - Speaker-bleed self-barge-in during TTS (`RMS ~2292, Ratio ~2.92` without headphones) and STT single/repeated-character junk leaks (`'I.'`, `'A. A. A. A.'`) not caught by fixed hallucination phrases.
   - Occasional Groq Vision API queue/retry latency spike (`~36.8s` observed once vs `~2.2–2.5s` normal steady-state).
-  - Stale `llama-3.3-70b-versatile` reference in `.agents/rules/kairo-ai-assistent.md` (auto-loaded in new threads) and `docs/RULES.md`, plus missing repo `README.md`.
+  - Missing repo `README.md`.
+  - Advisory in `server/core/tts.py`: `_worker_loop` calls `_execute_purge()` while holding non-reentrant `self._lock` if `item_gen < self._generation` triggers after dequeue (rare race; untouched out of scope).
   - Phase 8 UI redesign target: lightweight Neural Hub hybrid layout (real Kairo modules + permanent live transcript panel, no GPU-heavy 3D lag).
 
 ## Known Environment Notes (Windows)
