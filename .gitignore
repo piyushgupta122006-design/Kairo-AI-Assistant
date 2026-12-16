@@ -26,4 +26,7 @@ venv/
 # Frontend (Phase 4 Safe Guard)
 client/node_modules/
 client/dist/
-.agents/
+
+# Agent Scratch Dirs
+.agents/*
+!.agents/rules/
