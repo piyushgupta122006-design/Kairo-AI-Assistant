@@ -2,7 +2,7 @@
 
 ## Current Status
 - **Active Phase:** Phase 7 (Screen Intelligence & Multimodal Vision Bridge)
-- **Last Completed Task:** Task 7.4: Live Voice Vision Hardening, Negation/Path-Leak Fix, Telemetry Precedence & Narrow-HUD Fix (`050d4a0`)
+- **Last Completed Task:** Task 7.5: Live Web Search & Knowledge Engine via Zero-Key ddgs (`05c2a3e`) — Phase 7 Complete
 - **Backend Port:** `8000`
 - **Frontend Port:** `5173`
 
@@ -431,6 +431,11 @@
   - Missing repo `README.md`.
   - Advisory in `server/core/tts.py`: `_worker_loop` calls `_execute_purge()` while holding non-reentrant `self._lock` if `item_gen < self._generation` triggers after dequeue (rare race; untouched out of scope).
   - Phase 8 UI redesign target: lightweight Neural Hub hybrid layout (real Kairo modules + permanent live transcript panel, no GPU-heavy 3D lag).
+
+- **2026-12-17:** Task 7.5: Live Web Search & Knowledge Engine (`05c2a3e`) — Phase 7 Complete:
+  - Implementation & verified `ddgs==9.16.1` (`primp==2.0.2`) API contract: Pinned `ddgs>=9.0.0` in `server/requirements.txt`; built `server/tools/web_search.py` using `from ddgs import DDGS` with constructor `DDGS(timeout=6)` and `client.text(query=..., max_results=...)`, clamping `max_results` to `1..3`, stripping HTML/markdown/URLs/noise, extracting clean domain `source` labels, and handling CGNAT `202 Ratelimit` / `RatelimitException` / `TimeoutException` / empty queries cleanly. Registered `web_search` in `KAIRO_TOOLS` & `TOOL_REGISTRY` (`server/core/llm.py`) with concise 2-sentence plain English / zero-URL / no-raw-domain rules, `NEGATIVE COMMAND:` search exclusions, spoken output sanitization, and plain-text-only `memory_db` persistence. Added compact `web_search` HUD formatting (`_format_hud_tool_detail`) in `server/main.py` and verified via `test_web_search.py` (4/4), `test_screen_vision.py` (11/11), `test_multimodal_vad.py` (8/8), host `test_tts.py`, `test_phase2.py`, `test_phase3.py`, and live voice/browser testing.
+  - Live Voice Verification Findings: Observed `~6.6–10.5s` end-to-end latency from zero-key multi-engine metasearch (retained intentionally for CGNAT rate-limit resilience), and replaced the initial `^`-anchored prefix check in `parse_imperative_os_command()` with an unanchored explicit search-verb guard (protecting screen-vision and `"google chrome"` / `"open chrome"` launches) after Whisper misheard `"Hey Kairo"` as `"Hairo, search mobile battery price."` / `"A Kairo, search battery price."`.
+  - Phase 7 Status & Remaining Post-Phase 7 Candidates: Phase 7 code is complete; open candidates remain `README.md`, `docs/ARCHITECTURE.md` refresh, STT single/repeated-character junk & speaker-bleed self-barge-in hardening, `server/core/tts.py` `_execute_purge()` lock advisory, and Phase 8 Neural Hub UI redesign.
 
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
