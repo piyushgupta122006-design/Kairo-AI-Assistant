@@ -474,6 +474,27 @@ def test_negation_safe_and_app_launch_router():
     assert parse_imperative_os_command("what happens on the screen") is None
     print("  [OK] Telemetry queries with punctuation and questions route directly to fast-path tools.")
 
+    # 4c. Web search anti-collision checks (must reach LLM -> web_search, never hijacked)
+    web_search_queries = [
+        "google Python 3.14 release",
+        "search latest AI news",
+        "search weather in Mumbai",
+        "hey kairo search battery price",
+        "Hairo, search mobile battery price.",
+        "A Kairo, search battery price.",
+        "okay google CPU benchmark",
+        "battery price google karo",
+        "don't search",
+        "search mat karo",
+        "open google",
+    ]
+    for wq in web_search_queries:
+        assert parse_imperative_os_command(wq) is None, f"Web search query '{wq}' hijacked router!"
+    assert parse_imperative_os_command("open chrome") == {"tool": "launch_app", "args": {"app_name": "chrome"}}
+    assert parse_imperative_os_command("google chrome kholo") == {"tool": "launch_app", "args": {"app_name": "chrome"}}
+    assert parse_imperative_os_command("open google chrome") is None
+    print("  [OK] Web search anti-collision verified (English & Hinglish lookups reach LLM).")
+
     # 5. DIRECT_TOOL_REGISTRY verification
     for tool_name in ["lock_screen", "take_screenshot", "mute_volume", "set_volume", "launch_app", "get_cpu", "get_ram", "stop_assistant"]:
         assert tool_name in DIRECT_TOOL_REGISTRY, f"DIRECT_TOOL_REGISTRY missing {tool_name}"

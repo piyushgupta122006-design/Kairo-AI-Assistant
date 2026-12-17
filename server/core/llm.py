@@ -17,7 +17,7 @@ if str(SERVER_DIR) not in sys.path:
 from config import settings
 from core import memory_db
 from tools import os_control, reminders, system_health
-from server.tools import screen_vision
+from server.tools import screen_vision, web_search
 
 logger = logging.getLogger("kairo.llm")
 
@@ -220,6 +220,33 @@ KAIRO_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "Search the live web for current events, news, weather, prices, sports scores, "
+                "recent software releases, or factual questions requiring up-to-date information."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Concise search keywords to look up on the web.",
+                    },
+                    "max_results": {
+                        "type": ["integer", "null"],
+                        "description": (
+                            "Optional maximum number of search results (1 to 3). "
+                            "Leave omitted or null to default to 3."
+                        ),
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
 ]
 
 _VISION_EMPTY_ERROR = "I could not read the screen clearly. Please try again."
@@ -251,6 +278,15 @@ def _sanitize_spoken_text(text: str) -> str:
     cleaned = re.sub(r"\*{1,3}", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+def _sanitize_web_spoken_text(text: str) -> str:
+    """Strip markdown links, raw URLs, and markdown noise from spoken web search summaries."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)", r"\1", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:https?://|www\.)\S+", "", cleaned, flags=re.IGNORECASE)
+    return _sanitize_spoken_text(cleaned)
 
 
 def analyze_screen_tool(question: Optional[str] = None) -> Dict[str, Any]:
@@ -290,6 +326,14 @@ def take_screenshot_tool() -> Dict[str, Any]:
     }
 
 
+def web_search_tool(query: str, max_results: Optional[int] = 3) -> Dict[str, Any]:
+    """Execute bounded zero-key DuckDuckGo web search."""
+    return web_search.search_web(
+        query=query,
+        max_results=3 if max_results is None else max_results,
+    )
+
+
 TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "set_volume": os_control.set_volume,
     "mute_volume": os_control.mute_volume,
@@ -303,11 +347,12 @@ TOOL_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "get_cpu_status": system_health.cpu_status_tool,
     "get_ram_status": system_health.ram_status_tool,
     "analyze_screen": analyze_screen_tool,
+    "web_search": web_search_tool,
 }
 
 SYSTEM_PROMPT = """You are Kairo, a local-first desktop AI assistant and OS automation command engine for Windows.
 You are concise, direct, and tactical.
-When the user requests an operating system action, call the exact tool function (volume change -> set_volume, mute -> mute_volume, save screenshot -> take_screenshot, inspect/read/explain screen -> analyze_screen, app launch -> launch_app, screen lock -> lock_screen, battery -> get_battery_status, CPU -> get_cpu_status, RAM -> get_ram_status, system metrics -> get_system_metrics).
+When the user requests an operating system action, call the exact tool function (volume change -> set_volume, mute -> mute_volume, save screenshot -> take_screenshot, inspect/read/explain screen -> analyze_screen, live web search -> web_search, app launch -> launch_app, screen lock -> lock_screen, battery -> get_battery_status, CPU -> get_cpu_status, RAM -> get_ram_status, system metrics -> get_system_metrics).
 When the user requests a reminder or asks to be reminded, call create_reminder with title and delay_seconds or due_time.
 When the user asks to see their reminders, call list_reminders.
 After tools execute, confirm the action in one brief, natural sentence.
@@ -323,10 +368,14 @@ SCREEN CAPTURE VS SCREEN VISION:
 - Use `analyze_screen` whenever the user asks to inspect, read, explain, summarize, or debug what is currently displayed on the screen.
 - Relay `analyze_screen` findings directly in plain spoken language without re-padding or adding filler.
 
+WEB SEARCH:
+- Use `web_search` for live or current information (news, weather, prices, sports scores, recent releases) or explicit search, google, or look up requests.
+- Summarize `web_search` findings in at most 2 concise plain spoken English sentences with zero markdown, zero bullet points, zero URLs, and without reading raw domain names (like docs.python.org) aloud.
+
 CRITICAL TOOL CALLING RULES:
-- IMPERATIVE ACTION: When the user requests an action, call the exact tool function in snake_case (e.g. set_volume, lock_screen, take_screenshot, analyze_screen, mute_volume, launch_app). NEVER use spaces in tool names (use 'set_volume', NEVER 'set volume'). NEVER respond claiming an action was completed without issuing the tool call.
+- IMPERATIVE ACTION: When the user requests an action, call the exact tool function in snake_case (e.g. set_volume, lock_screen, take_screenshot, analyze_screen, web_search, mute_volume, launch_app). NEVER use spaces in tool names (use 'set_volume', NEVER 'set volume'). NEVER respond claiming an action was completed without issuing the tool call.
 - INFORMATIONAL QUERY: If the user is asking a question or discussing OS features (e.g., 'where are screenshots saved?', 'how does screen lock work?'), DO NOT call action tools. Answer conversationally in text.
-- NEGATIVE COMMAND: Whenever the user expresses negation or asks NOT to perform an action (e.g., 'don't', 'do not', 'never', 'mat', 'nahi', 'stop', "don't see the screen", 'screen mat dekho'), NEVER invoke any OS or vision action tool (take_screenshot, analyze_screen, lock_screen, set_volume, mute_volume, launch_app). Acknowledge briefly in plain text that no action was taken.
+- NEGATIVE COMMAND: Whenever the user expresses negation or asks NOT to perform an action (e.g., 'don't', 'do not', 'never', 'mat', 'nahi', 'stop', "don't see the screen", 'screen mat dekho', "don't search", 'search mat karo'), NEVER invoke any OS, vision, or search tool (take_screenshot, analyze_screen, lock_screen, set_volume, mute_volume, launch_app, web_search). Acknowledge briefly in plain text that no action was taken.
 - STRICT TOOL CALL FORMAT: NEVER output raw XML tags, markdown blocks, or text prefixes like `<tool_call>` or `call:`. Strictly use the native API function calling structure."""
 
 DOC_INQUIRY_TERMS = {
@@ -539,7 +588,11 @@ class GroqBrain:
                         logger.info(f"Executing tool '{func_name}' with args {args}")
                         tool_output = func_handler(**args)
                         status = tool_output.get("status", "success")
-                        detail = tool_output.get("message", str(tool_output))
+                        if func_name == "web_search" and status == "success":
+                            search_query = tool_output.get("query") or args.get("query", "")
+                            detail = f"Searched web: {search_query}".strip()
+                        else:
+                            detail = tool_output.get("message", str(tool_output))
                     except Exception as exec_err:
                         logger.error(f"Tool execution failed for '{func_name}': {exec_err}")
                         tool_output = {"status": "error", "message": str(exec_err)}
@@ -578,7 +631,13 @@ class GroqBrain:
         else:
             final_text = response_message.content or "Acknowledged."
 
-        clean_final = final_text.strip()
+        if any(event.get("tool") == "web_search" for event in tool_events):
+            clean_final = (
+                _sanitize_web_spoken_text(final_text)
+                or "I could not summarize those search results right now."
+            )
+        else:
+            clean_final = final_text.strip()
 
         # Persist conversation turn into SQLite chat_history
         try:

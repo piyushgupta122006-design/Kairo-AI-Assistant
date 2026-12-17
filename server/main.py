@@ -7,6 +7,7 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+import ast
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -112,6 +113,15 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
 
     # Explanatory / educational questions must always route to LLM
     if re.search(r"\b(how|why)\s+(?:does|do|is|are|can)\b|\bhow\s+to\b", clean):
+        return None
+
+    # Explicit web search / Hinglish lookup commands must never hit telemetry, vision, or OS fast-paths
+    if re.search(
+        r"\b(?:web\s+search|search\b(?!\s+(?:on\s+)?(?:my\s+)?screen\b)|look\s+up)\b"
+        r"|(?<!\bopen\s)(?<!\blaunch\s)(?<!\bstart\s)\bgoogle\b(?!\s+chrome\b)"
+        r"|\b(?:google|search)\s+kar(?:o|\s+do)\b",
+        clean,
+    ):
         return None
 
     # 2. Granular & Full System Telemetry (evaluated before Vision so "check CPU on my screen" stays local)
@@ -402,12 +412,42 @@ manager = ConnectionManager()
 
 
 def _format_hud_tool_detail(tool_name: str, status: str, detail: str) -> str:
-    """Normalize HUD TOOL_EXECUTION detail so vision tool calls stay compact."""
+    """Normalize HUD TOOL_EXECUTION detail so vision and web search calls stay compact."""
     if tool_name == "analyze_screen":
         if status == "success":
             return "Analyzed active screen"
         clean_err = (detail or "").strip() or _VISION_API_ERROR
         return clean_err[:117] + "..." if len(clean_err) > 120 else clean_err
+    if tool_name == "web_search":
+        raw = (detail or "").strip()
+        if status == "error":
+            clean_err = re.sub(r"\b(?:https?://|www\.)\S+", "", raw, flags=re.IGNORECASE)
+            clean_err = re.sub(r"\s+", " ", clean_err).strip() or "Web search failed."
+            return clean_err[:117] + "..." if len(clean_err) > 120 else clean_err
+
+        query_text = ""
+        parsed_dict = False
+        if raw.startswith("{") and ("'query'" in raw or '"query"' in raw):
+            parsed: Any = None
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                try:
+                    parsed = ast.literal_eval(raw)
+                except Exception:
+                    parsed = None
+            if isinstance(parsed, dict):
+                parsed_dict = True
+                query_text = str(parsed.get("query") or "")
+        if not parsed_dict:
+            query_text = re.sub(r"^searched\s+web\s*:\s*", "", raw, flags=re.IGNORECASE)
+
+        query_text = re.sub(r"\b(?:https?://|www\.)\S+", "", query_text, flags=re.IGNORECASE)
+        query_text = re.sub(r"\s+", " ", query_text).strip()
+        if not query_text:
+            return "Searched web"
+        formatted = f"Searched web: {query_text}"
+        return formatted[:117] + "..." if len(formatted) > 120 else formatted
     return detail
 
 
