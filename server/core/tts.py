@@ -73,14 +73,16 @@ class TTSWorker:
             logger.error(f"Failed to initialize SAPI SpVoice: {e}")
             self._voice = None
 
-    def _execute_purge(self) -> None:
-        """Execute hardware audio purge within the dedicated COM STA thread apartment."""
-        with self._lock:
-            needs_purge = self._needs_hardware_purge
-            self._needs_hardware_purge = False
-            self._is_speaking = False
-            self._interrupt_event.clear()
+    def _take_purge_state_locked(self) -> bool:
+        """Capture and reset purge flags while self._lock is already held."""
+        needs_purge = self._needs_hardware_purge
+        self._needs_hardware_purge = False
+        self._is_speaking = False
+        self._interrupt_event.clear()
+        return needs_purge
 
+    def _execute_hardware_purge(self, needs_purge: bool) -> None:
+        """Execute SAPI hardware purge and signal completion outside self._lock."""
         if needs_purge and self._voice:
             try:
                 # SVSFPurgeBeforeSpeak (2) | SVSFlagsAsync (1) = 3
@@ -90,6 +92,12 @@ class TTSWorker:
                 logger.warning(f"Error purging SAPI speech (STA thread): {e}")
 
         self._purge_done_event.set()
+
+    def _execute_purge(self) -> None:
+        """Execute hardware audio purge within the dedicated COM STA thread apartment."""
+        with self._lock:
+            needs_purge = self._take_purge_state_locked()
+        self._execute_hardware_purge(needs_purge)
 
     def _worker_loop(self) -> None:
         self._init_voice()
@@ -118,14 +126,19 @@ class TTSWorker:
                 continue
 
             if cmd == "speak":
+                stale_needs_purge: Optional[bool] = None
                 with self._lock:
                     if item_gen < self._generation:
-                        self._execute_purge()
-                        self._queue.task_done()
-                        continue
-                    self._is_speaking = True
-                    self._needs_hardware_purge = True
-                    self._interrupt_event.clear()
+                        stale_needs_purge = self._take_purge_state_locked()
+                    else:
+                        self._is_speaking = True
+                        self._needs_hardware_purge = True
+                        self._interrupt_event.clear()
+
+                if stale_needs_purge is not None:
+                    self._execute_hardware_purge(stale_needs_purge)
+                    self._queue.task_done()
+                    continue
 
                 if not self._voice:
                     self._init_voice()

@@ -18,7 +18,14 @@ if str(SERVER_DIR) not in sys.path:
 from server.config import settings
 import server.core.llm as server_llm
 from server.core.llm import SYSTEM_PROMPT, TOOL_REGISTRY, groq_brain
-from server.core.stt import STTRecorder, stt_recorder, compute_voice_band_ratio, WHISPER_HALLUCINATIONS, WHISPER_CONTEXT_PROMPT
+from server.core.stt import (
+    STTRecorder,
+    stt_recorder,
+    compute_voice_band_ratio,
+    is_whisper_junk,
+    WHISPER_HALLUCINATIONS,
+    WHISPER_CONTEXT_PROMPT,
+)
 from server.core.tts import TTSWorker, tts_worker
 from server.main import (
     DIRECT_TOOL_REGISTRY,
@@ -291,6 +298,76 @@ def test_calibrated_barge_in_and_speaker_bleed():
     assert recorder._mode == "LISTENING", "stop_barge_in_monitor must preserve active stream when speech_detected is True"
     print("  [OK] Audio continuity preserved: active listening stream protected on genuine barge-in.")
 
+    # Case C: TTS-onset blanking window (delayed speaker start vs prompt start vs headphone expiry)
+    import unittest.mock as mock
+
+    clock = [100.0]
+
+    with mock.patch("server.core.stt.time.monotonic", side_effect=lambda: clock[0]), mock.patch(
+        "sounddevice.InputStream"
+    ):
+        onset_rec = STTRecorder()
+
+        # C1. Delayed TTS onset at t=0.85s (past 800ms grace, inside 1200ms startup cap)
+        onset_rec.start_barge_in_monitor()
+        assert onset_rec._tts_onset_pending is True
+        assert onset_rec._tts_onset_time is None
+
+        clock[0] = 100.85
+        onset_rec._handle_barge_in(rms=2292.0, voice_ratio=0.90)
+        assert onset_rec._tts_onset_pending is False, "First vocal energy inside 1200ms must latch onset"
+        assert onset_rec._tts_onset_time == 100.85
+        assert onset_rec._speaker_bleed_rms == 2292.0
+        assert onset_rec._mode == "BARGE_IN_MONITOR"
+
+        # 5 more loud transient frames inside the 500ms onset window (t=0.88..1.30s) must NOT trigger
+        for dt in [0.88, 0.96, 1.04, 1.15, 1.30]:
+            clock[0] = 100.0 + dt
+            onset_rec._handle_barge_in(rms=2292.0, voice_ratio=0.90)
+            assert onset_rec._mode == "BARGE_IN_MONITOR", f"Self-barge-in triggered inside onset window at t={dt}s"
+
+        # Past 500ms onset window (t>=1.35s): 5 sustained human frames above max(1250, bleed*1.65) trigger LISTENING
+        for i in range(5):
+            clock[0] = 101.35 + i * 0.032
+            onset_rec._handle_barge_in(rms=4000.0, voice_ratio=0.85)
+        assert onset_rec._mode == "LISTENING", "Sustained human speech after onset window must trigger LISTENING"
+        assert onset_rec._tts_onset_pending is False
+        assert onset_rec._tts_onset_time is None
+        print("  [OK] Delayed TTS-onset blanking blocked self-barge-in and allowed sustained human speech.")
+
+        # C2. Prompt TTS onset at t=0.10s finishes its 500ms window inside the existing 800ms grace (0ms extra latency)
+        onset_rec.stop_barge_in_monitor()
+        clock[0] = 200.0
+        onset_rec.start_barge_in_monitor()
+        clock[0] = 200.10
+        onset_rec._handle_barge_in(rms=400.0, voice_ratio=0.80)
+        assert onset_rec._tts_onset_time == 200.10
+        for i in range(5):
+            clock[0] = 200.80 + i * 0.032
+            onset_rec._handle_barge_in(rms=1400.0, voice_ratio=0.80)
+        assert onset_rec._mode == "LISTENING", "Prompt onset must add 0ms latency beyond 800ms grace window"
+        print("  [OK] Prompt TTS onset added 0ms latency beyond existing 800ms grace window.")
+
+        # C3. Headphone / silent-TTS test: no audio until t=2.0s (> 1200ms) -> auto-expires without poisoning bleed
+        clock[0] = 300.0
+        onset_rec.start_barge_in_monitor()
+        for i in range(5):
+            clock[0] = 302.0 + i * 0.032
+            onset_rec._handle_barge_in(rms=1400.0, voice_ratio=0.80)
+            if i == 0:
+                assert onset_rec._tts_onset_pending is False, "Onset pending flag must auto-expire after 1200ms"
+                assert onset_rec._tts_onset_time is None, "Late headphone speech must not latch _tts_onset_time"
+                assert onset_rec._speaker_bleed_rms == 0.0, "Late headphone speech must not poison _speaker_bleed_rms"
+        assert onset_rec._mode == "LISTENING", "Late headphone human speech must trigger immediate LISTENING barge-in"
+
+        # C4. stop_barge_in_monitor clears onset flags
+        clock[0] = 400.0
+        onset_rec.start_barge_in_monitor()
+        onset_rec.stop_barge_in_monitor()
+        assert onset_rec._tts_onset_pending is False
+        assert onset_rec._tts_onset_time is None
+        print("  [OK] Headphone silent-TTS auto-expiry (>1200ms) and stop reset verified.")
+
 
 def test_whisper_hallucination_filter():
     print("\n--- [TEST 4/7] Whisper Silence & Noise Hallucination Filter ---")
@@ -304,6 +381,11 @@ def test_whisper_hallucination_filter():
         ("bye.", None),
         (".", None),
         ("...", None),
+        ("?", None),
+        (". .", None),
+        ("___", None),
+        ("", None),
+        ("   ", None),
         ("subtitles by the amara.org community", None),
         ("who's live", None),
         ("who's live.", None),
@@ -311,21 +393,45 @@ def test_whisper_hallucination_filter():
         ("23%.", None),
         ("23%", None),
         ("a", None),  # Under 2 characters
+        ("e", None),
+        ("I.", None),
+        ("A.", None),
+        ("O.", None),
+        ("A. A. A. A.", None),
+        ("I. I. I.", None),
+        ("ah ah ah", None),
+        ("uh uh uh", None),
+        ("ha ha ha", None),
+        ("no", "no"),
+        ("ok", "ok"),
+        ("hi", "hi"),
+        ("yes", "yes"),
+        ("stop", "stop"),
+        ("ruko", "ruko"),
+        ("haan", "haan"),
+        ("no no", "no no"),
+        ("no no no", "no no no"),
+        ("ok ok ok", "ok ok ok"),
+        ("yes yes yes", "yes yes yes"),
+        ("stop stop stop", "stop stop stop"),
+        ("50", "50"),
+        ("open chrome", "open chrome"),
+        ("I am fine", "I am fine"),
+        ("Mere screen par kya hai?", "Mere screen par kya hai?"),
+        ("रुको", "रुको"),
+        ("हाँ", "हाँ"),
+        ("मेरा क्या है", "मेरा क्या है"),
         ("lock screen", "lock screen"),  # Legitimate command
         ("set volume to 50", "set volume to 50"),  # Legitimate command
     ]
 
     for raw, expected in test_cases:
-        clean = raw.lower().strip()
-        if len(clean) < 2 or clean in WHISPER_HALLUCINATIONS:
-            result = None
-        else:
-            result = raw
+        result = None if is_whisper_junk(raw) else raw
         assert result == expected, f"Failed for '{raw}': expected {expected}, got {result}"
 
-    print(f"  [OK] All {len(test_cases)} Whisper hallucination test cases passed.")
+    print(f"  [OK] All {len(test_cases)} Whisper hallucination & structural junk test cases passed.")
 
-    # 2. Whisper Context Biasing Prompt Verification
+    # 2. Whisper Context Biasing Prompt & End-to-End Junk Drop Verification
     import unittest.mock as mock
 
     recorder = STTRecorder()
@@ -343,14 +449,21 @@ def test_whisper_hallucination_filter():
     assert "screen mat dekho" in WHISPER_CONTEXT_PROMPT
 
     with mock.patch.object(recorder.client.audio.transcriptions, "create") as mock_create:
-        mock_create.return_value = mock.MagicMock(text="system status")
         dummy_frames = [np.zeros(512, dtype=np.int16) for _ in range(32)]
+
+        mock_create.return_value = mock.MagicMock(text="system status")
         res = recorder._finalize_and_transcribe(dummy_frames)
         assert res == "system status"
         assert mock_create.called, "transcriptions.create must be called"
         kwargs = mock_create.call_args.kwargs
         assert kwargs.get("prompt") == WHISPER_CONTEXT_PROMPT, f"Expected prompt={WHISPER_CONTEXT_PROMPT}, got {kwargs.get('prompt')}"
-    print("  [OK] Groq Whisper context biasing prompt injection verified.")
+
+        mock_create.return_value = mock.MagicMock(text="A. A. A. A.")
+        assert recorder._finalize_and_transcribe(dummy_frames) is None, "Repeated single-letter junk must be dropped"
+
+        mock_create.return_value = mock.MagicMock(text="Mere screen par kya hai?")
+        assert recorder._finalize_and_transcribe(dummy_frames) == "Mere screen par kya hai?"
+    print("  [OK] Groq Whisper context biasing prompt injection & structural junk filtering verified.")
 
 
 def test_negation_safe_and_app_launch_router():

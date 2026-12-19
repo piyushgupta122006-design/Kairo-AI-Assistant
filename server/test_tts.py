@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from server.core.tts import tts_worker
+from server.core.tts import SVS_FLAGS_PURGE, TTSWorker, tts_worker
 from server.tools import os_control
 
 
@@ -157,6 +157,74 @@ def test_rapid_interruptions_and_concurrency():
     print("  [OK] Rapid interruption and recovery stress test passed cleanly.")
 
 
+def test_stale_generation_no_deadlock():
+    print("[TEST 6/6] Testing stale-generation dequeue path (non-reentrant lock regression)...")
+    import threading
+    import unittest.mock as mock
+
+    speak_calls = []
+
+    class _FakeStatus:
+        RunningState = 1
+
+    class _FakeVoice:
+        Status = _FakeStatus()
+
+        def Speak(self, text, flags):
+            speak_calls.append((text, flags))
+
+    def _fake_init_voice(self):
+        self._voice = _FakeVoice()
+
+    with mock.patch.object(TTSWorker, "_init_voice", _fake_init_voice):
+        worker = TTSWorker()
+        try:
+            # Advance generation from 0 -> 1 and wait for initial idle purge pass
+            worker.stop_speaking()
+            assert worker._purge_done_event.wait(timeout=2.0), "Initial stop_speaking purge timed out"
+
+            stale_started = []
+            stale_completed = []
+
+            # Simulate T1/T2 race: stale item (gen=0 < _generation=1) arrives with purge pending
+            with worker._lock:
+                worker._needs_hardware_purge = True
+            worker._queue.put(
+                (
+                    "speak",
+                    "stale utterance",
+                    lambda: stale_started.append(True),
+                    lambda: stale_completed.append(True),
+                    0,
+                )
+            )
+
+            # queue.join() has no timeout, so guard with a daemon helper thread
+            join_thread = threading.Thread(target=worker._queue.join, daemon=True)
+            join_thread.start()
+            join_thread.join(timeout=2.0)
+
+            assert not join_thread.is_alive(), "Deadlock detected in _worker_loop on stale item_gen < _generation!"
+            assert worker._thread.is_alive(), "TTS worker thread exited unexpectedly on stale item"
+            assert not stale_started, "Stale utterance must NOT fire on_start"
+            assert not stale_completed, "Stale utterance must NOT fire on_complete"
+            assert not worker.is_speaking(), "is_speaking() must remain False after stale purge"
+            assert not worker._needs_hardware_purge, "_needs_hardware_purge must be cleared after stale purge"
+            assert ("", SVS_FLAGS_PURGE) in speak_calls, "Expected SVS_FLAGS_PURGE call for stale item"
+            assert all(text != "stale utterance" for text, _ in speak_calls), "Stale utterance must never be voiced"
+
+            # Verify worker stays healthy and processes a subsequent fresh utterance
+            fresh_done = []
+            worker.speak("fresh utterance", on_complete=lambda: fresh_done.append(True))
+            deadline = time.monotonic() + 2.0
+            while not fresh_done and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert fresh_done, "TTS worker failed to process fresh utterance after stale-generation purge"
+            print("  [OK] Stale-generation dequeue purged cleanly without deadlock and recovered.")
+        finally:
+            worker.shutdown()
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO OS Control & TTS Fixes Verification Test")
@@ -167,6 +235,7 @@ if __name__ == "__main__":
         test_lock_screen_signature_and_feedback()
         test_screenshot_path_feedback()
         test_rapid_interruptions_and_concurrency()
+        test_stale_generation_no_deadlock()
         print("\n==================================================")
         print("  ALL VERIFICATION TESTS PASSED [OK]")
         print("==================================================")

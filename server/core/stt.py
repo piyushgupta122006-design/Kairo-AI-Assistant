@@ -2,6 +2,7 @@ import io
 import logging
 import threading
 import time
+import unicodedata
 from collections import deque
 from typing import Any, Callable, List, Optional
 import wave
@@ -39,6 +40,52 @@ WHISPER_HALLUCINATIONS = {
 WHISPER_CONTEXT_PROMPT: str = (
     "Kairo, system status, battery percentage, screenshot, reminder, volume, mute volume, unmute, lock screen, CPU, RAM, drink water, uploaded file, document, PDF, what is on my screen, analyze screen, mere screen par kya hai, screen mat dekho."
 )
+
+
+# Common short affirmations/negations preserved even when repeated 3+ times
+_SHORT_REPEAT_EXEMPT = {"no", "yes", "ok"}
+
+
+def _tokenize_transcript(text: str) -> List[str]:
+    """Split on whitespace and punctuation/symbols while keeping Unicode combining marks attached."""
+    cleaned = "".join(
+        ch if (ch == "'" or unicodedata.category(ch)[0] in ("L", "N", "M")) else " "
+        for ch in text
+    )
+    return [
+        tok
+        for raw_tok in cleaned.split()
+        if (tok := raw_tok.strip("'")) and any(ch.isalnum() for ch in tok)
+    ]
+
+
+def is_whisper_junk(raw_text: str) -> bool:
+    """Return True for empty, hallucinated, symbol-only, single-letter, or repeated short-token noise."""
+    if not raw_text:
+        return True
+    clean = raw_text.lower().strip()
+    if len(clean) < 2 or clean in WHISPER_HALLUCINATIONS:
+        return True
+
+    tokens = _tokenize_transcript(clean)
+    if not tokens:
+        return True
+
+    # Drop isolated or repeated single-letter-only fragments (e.g., "I.", "A.", "O.", "e", "A. A. A. A.")
+    if all(len(tok) == 1 and tok.isalpha() for tok in tokens):
+        return True
+
+    # Drop repeated short-token gibberish (e.g., "ah ah ah", "uh uh uh", "ha ha ha")
+    # while keeping explicit emphatic replies ("no no no", "yes yes yes", "ok ok ok").
+    if (
+        len(tokens) >= 3
+        and len(set(tokens)) == 1
+        and len(tokens[0]) <= 3
+        and tokens[0] not in _SHORT_REPEAT_EXEMPT
+    ):
+        return True
+
+    return False
 
 
 def compute_voice_band_ratio(chunk: np.ndarray, sample_rate: int = 16000) -> float:
@@ -103,6 +150,10 @@ class STTRecorder:
         self._barge_in_drain_until: float = 0.0
         self._tts_speech_end_time: float = 0.0
         self._barge_in_lockout_ms: float = 200.0
+        self._tts_onset_blanking_ms: float = 500.0
+        self._tts_onset_max_wait_ms: float = 1200.0
+        self._tts_onset_pending: bool = False
+        self._tts_onset_time: Optional[float] = None
 
         # Asyncio loop reference for threadsafe callbacks
         self._loop = None
@@ -222,16 +273,29 @@ class STTRecorder:
 
     def _handle_barge_in(self, rms: float, voice_ratio: float) -> None:
         """Called with _lock held."""
+        now = time.monotonic()
         # Guard against triggering if within post-TTS acoustic lockout window
-        if time.monotonic() < self._barge_in_drain_until:
+        if now < self._barge_in_drain_until:
             return
 
         grace_ms = settings.BARGE_IN_GRACE_MS
         frames_required = settings.BARGE_IN_FRAMES_REQUIRED
 
-        elapsed_ms = (time.monotonic() - self._barge_in_start_time) * 1000
-        if elapsed_ms < grace_ms:
-            # First grace window (800ms): calibrate peak laptop speaker bleed
+        elapsed_ms = (now - self._barge_in_start_time) * 1000
+        if self._tts_onset_pending:
+            if elapsed_ms > self._tts_onset_max_wait_ms:
+                # Startup window expired without audible TTS; prevent late headphone speech from poisoning bleed
+                self._tts_onset_pending = False
+            elif rms >= settings.VAD_RMS_THRESHOLD and voice_ratio >= settings.BARGE_IN_VOICE_RATIO_THRESHOLD:
+                self._tts_onset_time = now
+                self._tts_onset_pending = False
+
+        in_onset_blanking = (
+            self._tts_onset_time is not None
+            and (now - self._tts_onset_time) * 1000 < self._tts_onset_blanking_ms
+        )
+        if elapsed_ms < grace_ms or in_onset_blanking:
+            # Calibrate peak laptop speaker bleed during grace and TTS-onset blanking windows
             if rms > self._speaker_bleed_rms:
                 self._speaker_bleed_rms = rms
             return
@@ -259,10 +323,12 @@ class STTRecorder:
                 self._buffer = []  # NEVER prepend pre-roll on barge-in, as it contains Kairo's TTS audio!
                 self._speech_detected = False
                 self._vad_consecutive_speech_frames = 0
-                self._recording_start_time = time.monotonic()
-                self._barge_in_drain_until = time.monotonic() + 0.22  # 220ms drain window
+                self._recording_start_time = now
+                self._barge_in_drain_until = now + 0.22  # 220ms drain window
                 self._barge_in_frame_count = 0
                 self._speaker_bleed_rms = 0.0
+                self._tts_onset_pending = False
+                self._tts_onset_time = None
 
                 self._dispatch_async_callback(self._on_barge_in, "barge_in")
         else:
@@ -331,6 +397,8 @@ class STTRecorder:
             self._barge_in_frame_count = 0
             self._speaker_bleed_rms = 0.0
             self._barge_in_drain_until = 0.0
+            self._tts_onset_pending = True
+            self._tts_onset_time = None
             self._preroll.clear()
             self._buffer.clear()
 
@@ -374,6 +442,8 @@ class STTRecorder:
         with self._lock:
             self._barge_in_drain_until = time.monotonic() + (self._barge_in_lockout_ms / 1000.0)
             self._tts_speech_end_time = time.monotonic()
+            self._tts_onset_pending = False
+            self._tts_onset_time = None
 
             if self._mode == "BARGE_IN_MONITOR":
                 self._mode = "OFF"
@@ -451,10 +521,9 @@ class STTRecorder:
                 prompt=WHISPER_CONTEXT_PROMPT,
             )
             raw_text = transcription.text.strip() if transcription.text else ""
-            clean_check = raw_text.lower().strip()
 
-            # Filter Whisper silence/noise hallucinations
-            if len(clean_check) < 2 or clean_check in WHISPER_HALLUCINATIONS:
+            # Filter Whisper silence/noise hallucinations and structural junk artifacts
+            if is_whisper_junk(raw_text):
                 logger.info(f"Filtered Whisper hallucination/silence artifact: '{raw_text}'")
                 return None
 
