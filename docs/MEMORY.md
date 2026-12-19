@@ -437,6 +437,10 @@
   - Live Voice Verification Findings: Observed `~6.6–10.5s` end-to-end latency from zero-key multi-engine metasearch (retained intentionally for CGNAT rate-limit resilience), and replaced the initial `^`-anchored prefix check in `parse_imperative_os_command()` with an unanchored explicit search-verb guard (protecting screen-vision and `"google chrome"` / `"open chrome"` launches) after Whisper misheard `"Hey Kairo"` as `"Hairo, search mobile battery price."` / `"A Kairo, search battery price."`.
   - Phase 7 Status & Remaining Post-Phase 7 Candidates: Phase 7 code is complete; open candidates remain `README.md`, `docs/ARCHITECTURE.md` refresh, STT single/repeated-character junk & speaker-bleed self-barge-in hardening, `server/core/tts.py` `_execute_purge()` lock advisory, and Phase 8 Neural Hub UI redesign.
 
+- **2026-12-19:** Pre-Phase 8 Pass A & Pass B Completed (Repo Ready for Phase 8):
+  - Pre-Phase 8 Pass A (`867c3b0`): Fixed TTS stale-generation lock handling in `server/core/tts.py` by extracting `_take_purge_state_locked()` and executing SAPI hardware purges via `_execute_hardware_purge()` outside non-reentrant `self._lock`; added Unicode-safe `is_whisper_junk()` (`_tokenize_transcript()` retaining Unicode L/N/M marks, filtering empty/symbol-only/single-letter/repeated short-token noise while exempting `no`/`yes`/`ok`) in `server/core/stt.py`; added bounded TTS-onset barge-in guard (500ms onset blanking bounded by 1200ms startup wait via `_tts_onset_pending`/`_tts_onset_time`).
+  - Pre-Phase 8 Pass B: Refreshed `docs/ARCHITECTURE.md` from Phase 1 to the verified Phase 7 + Pass A architecture and created root `README.md`. Repo is now ready for Phase 8 (Neural Hub UI redesign).
+
 ## Known Environment Notes (Windows)
 - `pycaw` and SAPI5 (`pyttsx3`) inside background threads require `comtypes.CoInitialize()` before accessing Windows Core Audio / SAPI COM APIs.
 - Python 3.14 on host: pre-built wheels for `PyAudio` are not distributed on PyPI; `sounddevice` with standard library `wave` is used and verified.
