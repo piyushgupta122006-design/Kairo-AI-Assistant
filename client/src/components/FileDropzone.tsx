@@ -1,143 +1,40 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useRef, useState } from 'react';
+import { DocumentContext } from '../types/assistant';
 import {
-  UploadCloud,
-  FileText,
-  FileCode,
-  Trash2,
+  ALLOWED_DOC_ACCEPT,
+  DocumentStatusMessage,
+} from '../hooks/useDocumentContext';
+import {
   AlertTriangle,
-  RefreshCw,
   CheckCircle2,
+  FileCode,
+  FileText,
+  RefreshCw,
+  Trash2,
+  UploadCloud,
+  X,
 } from 'lucide-react';
 
-interface ContextData {
-  active: boolean;
-  filename: string | null;
-  char_count: number;
-  truncated: boolean;
-}
-
 interface FileDropzoneProps {
-  onContextChange?: () => void;
+  activeContext: DocumentContext;
+  isUploading: boolean;
+  statusMessage: DocumentStatusMessage | null;
+  onUploadFile: (file: File) => Promise<boolean>;
+  onClearContext: () => Promise<void>;
+  onDismissStatus: () => void;
 }
 
-export const FileDropzone: React.FC<FileDropzoneProps> = ({ onContextChange }) => {
+export const FileDropzone: React.FC<FileDropzoneProps> = ({
+  activeContext,
+  isUploading,
+  statusMessage,
+  onUploadFile,
+  onClearContext,
+  onDismissStatus,
+}) => {
   const [isDragging, setIsDragging] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [activeContext, setActiveContext] = useState<ContextData>({
-    active: false,
-    filename: null,
-    char_count: 0,
-    truncated: false,
-  });
-
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Fetch active document context from server on mount
-  const fetchActiveContext = async () => {
-    try {
-      const res = await fetch('/api/context');
-      if (res.ok) {
-        const data: ContextData = await res.json();
-        setActiveContext(data);
-      }
-    } catch (err) {
-      console.warn('Failed to fetch active file context:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchActiveContext();
-  }, []);
-
-  const handleUploadFile = async (file: File) => {
-    // Validate file extension
-    const allowedExtensions = ['.pdf', '.docx', '.txt', '.py', '.js', '.ts', '.json', '.md', '.html', '.css'];
-    const fileName = file.name.toLowerCase();
-    const isAllowed = allowedExtensions.some((ext) => fileName.endsWith(ext));
-
-    if (!isAllowed) {
-      setStatusMessage({
-        type: 'error',
-        text: `Unsupported file format. Please upload PDF, DOCX, or code/text files.`,
-      });
-      return;
-    }
-
-    setIsUploading(true);
-    setStatusMessage(null);
-
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-
-      // Mandatory Rule: Do NOT set Content-Type header so browser adds multipart boundary automatically
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || `Upload failed with HTTP ${res.status}`);
-      }
-
-      const resData = await res.json();
-      setActiveContext({
-        active: true,
-        filename: resData.filename,
-        char_count: resData.char_count,
-        truncated: resData.truncated,
-      });
-
-      setStatusMessage({
-        type: 'success',
-        text: `Loaded '${resData.filename}' (${resData.char_count.toLocaleString()} chars)`,
-      });
-
-      if (onContextChange) {
-        onContextChange();
-      }
-    } catch (err: any) {
-      setStatusMessage({
-        type: 'error',
-        text: err.message || 'File upload error',
-      });
-    } finally {
-      setIsUploading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-    }
-  };
-
-  const handleClearContext = async () => {
-    try {
-      const res = await fetch('/api/context', { method: 'DELETE' });
-      if (res.ok) {
-        setActiveContext({
-          active: false,
-          filename: null,
-          char_count: 0,
-          truncated: false,
-        });
-        setStatusMessage({
-          type: 'success',
-          text: 'Document context cleared from session.',
-        });
-        if (onContextChange) {
-          onContextChange();
-        }
-      }
-    } catch (err) {
-      setStatusMessage({
-        type: 'error',
-        text: 'Failed to clear document context.',
-      });
-    }
-  };
-
-  // Drag and Drop Handlers
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -154,15 +51,18 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({ onContextChange }) =
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleUploadFile(e.dataTransfer.files[0]);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void onUploadFile(file);
     }
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      handleUploadFile(e.target.files[0]);
+    const file = e.target.files?.[0];
+    // Always reset so re-uploading the same filename after clearing triggers onChange.
+    e.target.value = '';
+    if (file) {
+      void onUploadFile(file);
     }
   };
 
@@ -178,70 +78,85 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({ onContextChange }) =
   const ContextFileIcon = getFileIcon(activeContext.filename);
 
   return (
-    <div className="flex flex-col h-full overflow-hidden hud-glass rounded-xl p-4 border border-surface-border">
-      {/* Section Header */}
-      <div className="flex items-center justify-between pb-3 mb-3 border-b border-surface-border shrink-0">
-        <div className="flex items-center space-x-2">
-          <FileText className="w-4 h-4 text-accent-idle" />
-          <span className="text-xs font-mono font-bold tracking-wider text-hud-primary">
-            DOCUMENT CONTEXT
+    <div className="flex-1 min-h-0 overflow-y-auto p-4 xl:p-6">
+      <div className="neural-panel rounded-xl p-4 xl:p-5 flex flex-col gap-4 h-full min-h-[340px]">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-surface-border pb-2.5 shrink-0">
+          <div className="flex items-center gap-2">
+            <FileText className="w-4 h-4 text-neural-cyan" />
+            <h2 className="font-mono text-xs font-bold tracking-wider text-hud-primary">
+              DOCUMENT CONTEXT
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#060B14] border border-surface-border text-hud-muted">
+            8K Char Cap
           </span>
         </div>
-        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface-card border border-surface-border text-hud-muted">
-          8K Max
-        </span>
-      </div>
 
-      <div className="flex-1 min-h-0 flex flex-col space-y-3 overflow-y-auto pr-1">
         {/* Active Context Card */}
         {activeContext.active && activeContext.filename ? (
-          <div className="p-3.5 rounded-xl bg-black/60 border border-emerald-500/30 flex flex-col space-y-2.5 transition-all">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center space-x-2 overflow-hidden">
-                <ContextFileIcon className="w-5 h-5 text-accent-speaking shrink-0" />
-                <span className="text-xs font-mono font-semibold text-hud-primary truncate" title={activeContext.filename}>
+          <div className="p-3.5 rounded-xl bg-[#060B14] border border-neural-cyan/40 flex flex-col gap-2.5 shrink-0">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ContextFileIcon className="w-5 h-5 text-neural-cyan shrink-0" />
+                <span
+                  className="text-xs font-mono font-semibold text-hud-primary truncate"
+                  title={activeContext.filename}
+                >
                   {activeContext.filename}
                 </span>
               </div>
               <button
-                onClick={handleClearContext}
-                className="p-1 rounded text-hud-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                type="button"
+                onClick={() => void onClearContext()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono text-hud-muted hover:text-red-300 hover:bg-red-500/10 border border-transparent hover:border-red-500/30 transition-colors shrink-0"
                 title="Clear loaded file context"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3 h-3" />
+                <span>Clear</span>
               </button>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] font-mono text-hud-muted pt-1 border-t border-surface-border">
-              <span>Length:</span>
-              <span className="text-hud-primary font-bold">
+            <div className="flex items-center justify-between text-[11px] font-mono text-hud-muted pt-2 border-t border-surface-border">
+              <span>Extracted Length</span>
+              <span className="text-hud-primary font-bold tabular-nums">
                 {activeContext.char_count.toLocaleString()} chars
               </span>
             </div>
 
             {activeContext.truncated && (
-              <div className="flex items-center space-x-1.5 px-2 py-1 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-accent-thinking">
-                <AlertTriangle className="w-3 h-3 shrink-0" />
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-amber-500/10 border border-accent-thinking/35 text-[10px] font-mono text-accent-thinking">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>Safeguard active: Truncated to 8,000 chars</span>
               </div>
             )}
           </div>
         ) : (
-          <div className="p-3 rounded-lg bg-surface-card/40 border border-dashed border-surface-border text-center">
-            <p className="text-[11px] font-mono text-hud-muted">No active document context in memory.</p>
+          <div className="p-3 rounded-lg bg-[#060B14]/70 border border-dashed border-surface-border text-center shrink-0">
+            <p className="text-[11px] font-mono text-hud-muted">
+              No active document loaded in session memory.
+            </p>
           </div>
         )}
 
-        {/* Drag and Drop Zone */}
+        {/* Drag & Drop Zone */}
         <div
+          role="button"
+          tabIndex={0}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           onClick={() => fileInputRef.current?.click()}
-          className={`flex-1 min-h-[140px] rounded-xl border-2 border-dashed p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-all duration-200 select-none ${
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          className={`flex-1 min-h-[160px] rounded-xl border-2 border-dashed p-5 flex flex-col items-center justify-center text-center cursor-pointer transition-colors select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-neural-cyan ${
             isDragging
-              ? 'border-accent-idle bg-blue-500/10 shadow-glow-idle'
-              : 'border-surface-border hover:border-accent-idle/60 bg-black/30 hover:bg-black/40'
+              ? 'border-neural-cyan bg-cyan-500/10'
+              : 'border-surface-border hover:border-neural-cyan/60 bg-[#060B14]/75 hover:bg-[#0B1220]'
           }`}
         >
           <input
@@ -249,58 +164,65 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({ onContextChange }) =
             ref={fileInputRef}
             onChange={handleFileSelect}
             className="hidden"
-            accept=".pdf,.docx,.txt,.py,.js,.ts,.json,.md,.html,.css"
+            accept={ALLOWED_DOC_ACCEPT}
           />
 
           {isUploading ? (
-            <div className="flex flex-col items-center space-y-2 text-accent-idle">
+            <div className="flex flex-col items-center gap-2 text-neural-cyan">
               <RefreshCw className="w-8 h-8 animate-spin" />
               <p className="text-xs font-mono">Parsing document...</p>
             </div>
           ) : (
             <>
-              <div className="w-10 h-10 rounded-full bg-surface-card border border-surface-border flex items-center justify-center mb-2 text-accent-idle">
+              <div className="w-11 h-11 rounded-full bg-[#0E1728] border border-surface-border flex items-center justify-center mb-2.5 text-neural-cyan">
                 <UploadCloud className="w-5 h-5" />
               </div>
-              <p className="text-xs font-medium text-hud-primary">
-                {isDragging ? 'Drop file to load' : 'Drag & drop file here'}
+              <p className="text-xs font-semibold text-hud-primary">
+                {isDragging ? 'Drop file to load context' : 'Drag & drop file here'}
               </p>
-              <p className="text-[11px] text-hud-muted mt-0.5">or click to browse</p>
+              <p className="text-[11px] text-hud-muted mt-1">or click to browse local files</p>
             </>
           )}
 
-          {/* Supported Format Pills */}
-          <div className="flex flex-wrap justify-center gap-1 mt-3">
-            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-surface-card border border-surface-border text-hud-dim">
-              .PDF
-            </span>
-            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-surface-card border border-surface-border text-hud-dim">
-              .DOCX
-            </span>
-            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-surface-card border border-surface-border text-hud-dim">
-              .PY / CODE
-            </span>
-            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-surface-card border border-surface-border text-hud-dim">
-              .TXT / .MD
-            </span>
+          <div className="flex flex-wrap justify-center gap-1.5 mt-4">
+            {['.PDF', '.DOCX', '.PY / CODE', '.TXT / .MD'].map((fmt) => (
+              <span
+                key={fmt}
+                className="text-[9px] font-mono px-2 py-0.5 rounded bg-[#0E1728] border border-surface-border text-hud-dim"
+              >
+                {fmt}
+              </span>
+            ))}
           </div>
         </div>
 
-        {/* Status / Error Toast Banner */}
+        {/* Status / Error Banner */}
         {statusMessage && (
           <div
-            className={`p-2.5 rounded-lg border text-xs font-mono flex items-center space-x-2 shrink-0 ${
+            className={`px-3 py-2 rounded-lg border text-xs font-mono flex items-center justify-between gap-2 shrink-0 ${
               statusMessage.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                : 'bg-red-500/10 border-red-500/30 text-red-400'
+                ? 'bg-emerald-500/10 border-accent-speaking/40 text-emerald-300'
+                : 'bg-red-500/10 border-accent-listening/40 text-red-300'
             }`}
           >
-            {statusMessage.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            )}
-            <span className="truncate">{statusMessage.text}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              {statusMessage.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span className="truncate" title={statusMessage.text}>
+                {statusMessage.text}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissStatus}
+              aria-label="Dismiss upload message"
+              className="p-0.5 text-current opacity-70 hover:opacity-100 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
       </div>

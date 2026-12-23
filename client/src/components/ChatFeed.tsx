@@ -1,49 +1,72 @@
 import React, { useEffect, useRef } from 'react';
-import { TranscriptItem, ToolExecutionItem } from '../types/assistant';
-import { Radio, Trash2, Terminal } from 'lucide-react';
+import { ToolExecutionItem, TranscriptItem } from '../types/assistant';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Radio,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
 
 interface ChatFeedProps {
   transcripts: TranscriptItem[];
   toolExecutions?: ToolExecutionItem[];
   onClearHistory: () => void;
+  onQuickPrompt?: (text: string) => void;
+  onOpenActivity?: () => void;
 }
+
+const SUGGESTION_PROMPTS = [
+  'Set volume to 50%',
+  'Take a screenshot',
+  'What is on my screen?',
+];
 
 export const ChatFeed: React.FC<ChatFeedProps> = ({
   transcripts,
   toolExecutions = [],
   onClearHistory,
+  onQuickPrompt,
+  onOpenActivity,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto-scroll to latest message on transcript change
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [transcripts]);
 
+  const recentTools = toolExecutions.slice(-3).reverse();
+
   return (
-    <div className="flex flex-col h-full overflow-hidden hud-glass rounded-xl p-4 border border-surface-border">
-      {/* Feed Header */}
-      <div className="flex items-center justify-between pb-3 mb-2 border-b border-surface-border shrink-0">
-        <div className="flex items-center space-x-2">
-          <Radio className="w-4 h-4 text-accent-speaking animate-pulse" />
-          <span className="text-xs font-mono font-bold tracking-wider text-hud-primary">
-            STREAMING TRANSCRIPTS
+    <div className="flex flex-col h-full overflow-hidden">
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-surface-border shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Radio className="w-3.5 h-3.5 text-accent-speaking shrink-0" />
+          <span className="text-[11px] font-mono font-bold tracking-wider text-hud-primary truncate">
+            LIVE TRANSCRIPT
           </span>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface-card border border-surface-border text-hud-muted">
-            {transcripts.length} msgs
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#0B1220] border border-surface-border text-hud-muted shrink-0 tabular-nums">
+            {transcripts.length}
           </span>
           {toolExecutions.length > 0 && (
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-accent-idle/15 border border-accent-idle/30 text-accent-idle">
+            <button
+              type="button"
+              onClick={onOpenActivity}
+              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/10 border border-neural-cyan/35 text-neural-cyan hover:bg-cyan-500/20 transition-colors shrink-0 tabular-nums"
+              title="Open tool execution log"
+            >
               {toolExecutions.length} tools
-            </span>
+            </button>
           )}
         </div>
 
         {transcripts.length > 0 && (
           <button
+            type="button"
             onClick={onClearHistory}
-            className="flex items-center space-x-1 text-[11px] font-mono text-hud-muted hover:text-white px-2 py-1 rounded bg-black/40 hover:bg-white/10 border border-surface-border transition-colors"
-            title="Clear active transcript history"
+            className="inline-flex items-center gap-1 text-[10px] font-mono text-hud-muted hover:text-white px-2 py-1 rounded bg-[#0B1220] hover:bg-white/10 border border-surface-border transition-colors shrink-0"
+            title="Clear transcript history"
           >
             <Trash2 className="w-3 h-3 text-red-400" />
             <span>Clear</span>
@@ -51,64 +74,88 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
         )}
       </div>
 
-      {/* Strict Non-Window-Scrolling Scrollable Message Container */}
-      <div className="flex-1 min-h-0 overflow-y-auto space-y-3.5 pr-1.5 font-sans">
+      {/* Compact Recent Tool Badge Strip */}
+      {recentTools.length > 0 && (
+        <div className="px-3 py-1.5 border-b border-surface-border bg-[#060B14]/70 flex items-center gap-1.5 overflow-x-auto shrink-0">
+          {recentTools.map((exec) => {
+            const isSuccess = exec.status === 'success';
+            return (
+              <button
+                key={exec.id}
+                type="button"
+                onClick={onOpenActivity}
+                title={`${exec.tool}(): ${exec.detail}`}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-mono text-[9px] whitespace-nowrap shrink-0 transition-colors ${
+                  isSuccess
+                    ? 'bg-emerald-500/10 border-accent-speaking/35 text-emerald-300 hover:bg-emerald-500/20'
+                    : 'bg-red-500/10 border-accent-listening/35 text-red-300 hover:bg-red-500/20'
+                }`}
+              >
+                {isSuccess ? (
+                  <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                )}
+                <span>{exec.tool}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Scrollable Message Stream */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3 font-sans">
         {transcripts.length === 0 ? (
-          /* Tactical Empty State */
-          <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3 select-none">
-            <div className="w-12 h-12 rounded-xl bg-surface-card border border-surface-border flex items-center justify-center text-accent-idle">
-              <Terminal className="w-6 h-6 opacity-60" />
+          <div className="h-full flex flex-col items-center justify-center text-center p-4 gap-3 select-none">
+            <div className="w-11 h-11 rounded-xl bg-[#0B1220] border border-surface-border flex items-center justify-center text-neural-cyan">
+              <Terminal className="w-5 h-5 opacity-75" />
             </div>
             <div>
-              <p className="text-xs font-mono font-semibold text-hud-primary tracking-wide">
-                SYSTEM STANDBY // NO ACTIVE TRANSCRIPTS
+              <p className="text-[11px] font-mono font-semibold text-hud-primary tracking-wider">
+                AWAITING INPUT
               </p>
-              <p className="text-[11px] text-hud-muted mt-0.5">
-                Press <span className="font-mono text-accent-idle font-bold">Ctrl+Space</span> to speak or enter a command below.
+              <p className="text-[11px] text-hud-muted mt-1">
+                Press <span className="font-mono text-neural-cyan font-semibold">Ctrl+Space</span> or type below.
               </p>
             </div>
-
-            {/* Quick Command Suggestion Pills */}
-            <div className="pt-2 flex flex-wrap justify-center gap-1.5 max-w-sm">
-              <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-black/40 border border-surface-border text-hud-muted">
-                &quot;Set volume to 50%&quot;
-              </span>
-              <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-black/40 border border-surface-border text-hud-muted">
-                &quot;Take a screenshot&quot;
-              </span>
-              <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-black/40 border border-surface-border text-hud-muted">
-                &quot;Remind me in 10 minutes&quot;
-              </span>
+            <div className="flex flex-wrap justify-center gap-1.5 max-w-xs pt-1">
+              {SUGGESTION_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => onQuickPrompt?.(prompt)}
+                  className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-[#0B1220] border border-surface-border text-hud-muted hover:text-hud-primary hover:border-neural-cyan/50 transition-colors"
+                >
+                  {prompt}
+                </button>
+              ))}
             </div>
           </div>
         ) : (
-          /* Live Transcript Messages */
           transcripts.map((item) => {
             const isUser = item.role === 'user';
             return (
               <div
                 key={item.id}
-                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} transition-all`}
+                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
               >
-                {/* Role Pill & Timestamp */}
-                <div className="flex items-center space-x-1.5 mb-1 text-[10px] font-mono text-hud-dim px-1">
+                <div className="flex items-center gap-1.5 mb-1 text-[10px] font-mono text-hud-dim px-1">
                   <span
                     className={`font-bold tracking-wider ${
-                      isUser ? 'text-accent-idle' : 'text-accent-speaking'
+                      isUser ? 'text-neural-cyan' : 'text-accent-speaking'
                     }`}
                   >
                     {isUser ? 'USER' : 'KAIRO'}
                   </span>
                   <span>•</span>
-                  <span>{item.timestamp}</span>
+                  <span className="tabular-nums">{item.timestamp}</span>
                 </div>
 
-                {/* Message Bubble */}
                 <div
-                  className={`rounded-2xl px-4 py-2.5 text-xs md:text-sm leading-relaxed max-w-[85%] break-words shadow-sm ${
+                  className={`rounded-xl px-3.5 py-2 text-[13px] leading-relaxed max-w-[90%] break-words border ${
                     isUser
-                      ? 'bg-accent-idle/20 text-blue-100 border border-blue-500/30 rounded-tr-xs'
-                      : 'bg-black/60 text-emerald-100 border border-emerald-500/30 font-mono text-[13px] rounded-tl-xs'
+                      ? 'bg-[#0E223A] text-slate-100 border-neural-cyan/35'
+                      : 'bg-[#0B1220] text-emerald-100 border-accent-speaking/30 font-mono text-[12px]'
                   }`}
                 >
                   {item.text}

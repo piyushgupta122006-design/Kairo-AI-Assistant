@@ -53,3 +53,28 @@ export interface AssistantSocketHook {
   dismissAlert: (id: number) => void;
   clearTranscripts: () => void;
 }
+
+export type NavView = 'hub' | 'tools' | 'docs' | 'activity';
+
+export type ModuleId = 'voice' | 'vision' | 'search' | 'os' | 'docs' | 'health';
+
+export interface SystemMetrics {
+  cpu_percent: number | null;
+  ram_percent: number | null;
+  ram_available_gb: number | null;
+  battery_percent: number | null;
+  battery_plugged: boolean | null;
+  has_battery: boolean;
+  status: 'success' | 'error';
+}
+
+export interface DocumentContext {
+  active: boolean;
+  filename: string | null;
+  char_count: number;
+  truncated: boolean;
+}
+
+export interface ReminderHistoryItem extends ReminderAlertItem {
+  dismissed: boolean;
+}

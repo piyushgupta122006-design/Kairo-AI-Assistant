@@ -1,17 +1,71 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAssistantSocket } from './hooks/useAssistantSocket';
-import { VoiceOrb } from './components/VoiceOrb';
-import { ChatFeed } from './components/ChatFeed';
-import { FileDropzone } from './components/FileDropzone';
-import { SystemHUD } from './components/SystemHUD';
+import { useDocumentContext } from './hooks/useDocumentContext';
+import { useSystemMetrics } from './hooks/useSystemMetrics';
 import {
-  Mic,
-  MicOff,
-  Square,
-  Send,
-  Activity,
-  Command,
-} from 'lucide-react';
+  AssistantState,
+  ModuleId,
+  NavView,
+  ReminderHistoryItem,
+} from './types/assistant';
+import { TopTelemetryBar } from './components/TopTelemetryBar';
+import { NavRail } from './components/NavRail';
+import { NeuralHubStage } from './components/NeuralHubStage';
+import { ToolsPanel } from './components/ToolsPanel';
+import { FileDropzone } from './components/FileDropzone';
+import { ActivityPanel } from './components/ActivityPanel';
+import { TranscriptDock } from './components/TranscriptDock';
+import { Mic, MicOff, Square } from 'lucide-react';
+
+const mapToolToModule = (tool: string): ModuleId | null => {
+  switch (tool) {
+    case 'analyze_screen':
+      return 'vision';
+    case 'web_search':
+      return 'search';
+    case 'set_volume':
+    case 'mute_volume':
+    case 'lock_screen':
+    case 'take_screenshot':
+    case 'launch_app':
+      return 'os';
+    case 'create_reminder':
+    case 'list_reminders':
+    case 'get_battery':
+    case 'get_battery_status':
+    case 'system_status':
+    case 'get_system_metrics':
+    case 'get_cpu':
+    case 'get_cpu_status':
+    case 'get_ram':
+    case 'get_ram_status':
+    case 'send_toast':
+    case 'notify':
+      return 'health';
+    default:
+      return null;
+  }
+};
+
+const VIEW_LABELS: Record<Exclude<NavView, 'hub'>, string> = {
+  tools: 'OS AUTOMATION TOOLS',
+  docs: 'DOCUMENT CONTEXT',
+  activity: 'ACTIVITY & ALERTS',
+};
+
+const getCompactStateDot = (state: AssistantState) => {
+  switch (state) {
+    case 'LISTENING':
+      return 'bg-accent-listening animate-pulse';
+    case 'THINKING':
+      return 'bg-accent-thinking animate-pulse';
+    case 'SPEAKING':
+      return 'bg-accent-speaking animate-pulse';
+    case 'IDLE':
+    default:
+      return 'bg-neural-cyan';
+  }
+};
 
 export const App: React.FC = () => {
   const {
@@ -29,23 +83,82 @@ export const App: React.FC = () => {
     clearTranscripts,
   } = useAssistantSocket();
 
-  const [inputCommand, setInputCommand] = useState('');
+  const { metrics } = useSystemMetrics();
+  const {
+    activeContext,
+    isUploading,
+    statusMessage,
+    uploadFile,
+    clearContext,
+    dismissStatus,
+  } = useDocumentContext();
 
-  // Push-to-Talk via keyboard shortcut Ctrl+Space
+  const [activeView, setActiveView] = useState<NavView>('hub');
+  const [inputCommand, setInputCommand] = useState('');
+  const [alertHistory, setAlertHistory] = useState<ReminderHistoryItem[]>([]);
+  const [activeModulePulse, setActiveModulePulse] = useState<{
+    id: ModuleId;
+    status: 'success' | 'error';
+  } | null>(null);
+
+  const commandInputRef = useRef<HTMLInputElement>(null);
+  const lastSeenToolIdRef = useRef<string | null>(null);
+
+  // Sync incoming reminder alerts into session history so dismissed alerts stay visible in Activity
+  useEffect(() => {
+    if (reminderAlerts.length === 0) return;
+    setAlertHistory((prev) => {
+      const seen = new Set(prev.map((item) => `${item.id}-${item.timestamp}`));
+      const additions = reminderAlerts
+        .filter((alert) => !seen.has(`${alert.id}-${alert.timestamp}`))
+        .map((alert) => ({ ...alert, dismissed: false }));
+      return additions.length > 0 ? [...prev, ...additions] : prev;
+    });
+  }, [reminderAlerts]);
+
+  // Pulse matching Hub module card for 6s after each new tool execution
+  useEffect(() => {
+    if (toolExecutions.length === 0) return;
+    const latest = toolExecutions[toolExecutions.length - 1];
+    if (latest.id === lastSeenToolIdRef.current) return;
+    lastSeenToolIdRef.current = latest.id;
+
+    const moduleId = mapToolToModule(latest.tool);
+    if (!moduleId) return;
+
+    setActiveModulePulse({ id: moduleId, status: latest.status });
+    const timer = setTimeout(() => {
+      setActiveModulePulse((current) =>
+        current?.id === moduleId ? null : current
+      );
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [toolExecutions]);
+
+  // Shared voice action used by VoiceOrb, Voice module card, Mic button, and Ctrl+Space.
+  // Ignores THINKING so we never open the mic mid-LLM request.
+  const handleVoiceAction = useCallback(() => {
+    if (assistantState === 'SPEAKING') {
+      stopSpeaking();
+    } else if (assistantState === 'LISTENING') {
+      stopListening();
+    } else if (assistantState === 'IDLE') {
+      startListening();
+    }
+  }, [assistantState, startListening, stopListening, stopSpeaking]);
+
+  // Global Ctrl+Space push-to-talk (active even when command input is focused; repeat guarded)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.code === 'Space') {
+        if (e.repeat) return;
         e.preventDefault();
-        if (assistantState === 'LISTENING') {
-          stopListening();
-        } else {
-          startListening();
-        }
+        handleVoiceAction();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [assistantState, startListening, stopListening]);
+  }, [handleVoiceAction]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,197 +168,153 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleToggleListen = () => {
-    if (assistantState === 'LISTENING') {
-      stopListening();
-    } else {
-      startListening();
+  const handlePrefillPrompt = useCallback((prompt: string) => {
+    setInputCommand(prompt);
+    const input = commandInputRef.current;
+    if (input) {
+      input.focus();
+      requestAnimationFrame(() => {
+        input.setSelectionRange(prompt.length, prompt.length);
+      });
     }
-  };
+  }, []);
 
-  // State Color Mappings for Top Header
-  const getStateColor = (state: string) => {
-    switch (state) {
-      case 'LISTENING':
-        return 'text-accent-listening border-accent-listening bg-red-500/10 shadow-glow-listening';
-      case 'THINKING':
-        return 'text-accent-thinking border-accent-thinking bg-amber-500/10 shadow-glow-thinking';
-      case 'SPEAKING':
-        return 'text-accent-speaking border-accent-speaking bg-emerald-500/10 shadow-glow-speaking';
-      case 'IDLE':
-      default:
-        return 'text-accent-idle border-accent-idle bg-blue-500/10 shadow-glow-idle';
-    }
-  };
-
-  const getStateDotColor = (state: string) => {
-    switch (state) {
-      case 'LISTENING':
-        return 'bg-accent-listening animate-pulse';
-      case 'THINKING':
-        return 'bg-accent-thinking animate-spin';
-      case 'SPEAKING':
-        return 'bg-accent-speaking animate-bounce';
-      case 'IDLE':
-      default:
-        return 'bg-accent-idle';
-    }
-  };
+  const handleDismissAlert = useCallback(
+    (id: number) => {
+      dismissAlert(id);
+      setAlertHistory((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, dismissed: true } : item))
+      );
+    },
+    [dismissAlert]
+  );
 
   return (
-    <div className="h-screen w-screen bg-obsidian text-hud-primary flex flex-col font-sans overflow-hidden select-none">
-      {/* 1. Top HUD Status Bar (Fixed 3.5rem / 56px) */}
-      <header className="h-14 border-b border-surface-border px-6 flex items-center justify-between hud-glass shrink-0 z-20">
-        <div className="flex items-center space-x-3">
-          <Activity className="w-5 h-5 text-accent-idle animate-pulse" />
-          <span className="font-mono font-bold tracking-wider text-sm text-hud-primary">
-            KAIRO <span className="text-hud-muted text-xs font-normal">// TACTICAL COMMAND HUD</span>
-          </span>
-        </div>
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060B14] neural-grid-bg text-hud-primary font-sans">
+      <TopTelemetryBar
+        connectionStatus={connectionStatus}
+        assistantState={assistantState}
+        metrics={metrics}
+      />
 
-        <div className="flex items-center space-x-4 font-mono text-xs">
-          {/* Global Keyboard Shortcut Pill */}
-          <div className="hidden md:flex items-center space-x-1.5 px-2.5 py-1 rounded-full border border-surface-border bg-black/40 text-hud-muted text-[11px]">
-            <Command className="w-3 h-3 text-accent-idle" />
-            <span>Ctrl+Space to Speak</span>
-          </div>
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <NavRail
+          activeView={activeView}
+          onSelectView={setActiveView}
+          hasActiveDoc={activeContext.active}
+          activeAlertCount={reminderAlerts.length}
+        />
 
-          {/* Connection Status Badge */}
-          <div className="flex items-center space-x-2 px-3 py-1 rounded-full border border-surface-border bg-black/40">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                connectionStatus === 'CONNECTED'
-                  ? 'bg-accent-speaking shadow-[0_0_8px_#10B981]'
-                  : connectionStatus === 'CONNECTING'
-                  ? 'bg-accent-thinking animate-ping'
-                  : 'bg-accent-listening'
-              }`}
+        {/* Center Main Stage (~58-62% width on 1280-1920px) */}
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {activeView === 'hub' ? (
+            <NeuralHubStage
+              assistantState={assistantState}
+              activeModulePulse={activeModulePulse}
+              activeContext={activeContext}
+              hasDueAlerts={reminderAlerts.length > 0}
+              onVoiceAction={handleVoiceAction}
+              onPrefillPrompt={handlePrefillPrompt}
+              onOpenView={(view) => setActiveView(view)}
             />
-            <span className="text-hud-muted">WS:</span>
-            <span
-              className={
-                connectionStatus === 'CONNECTED'
-                  ? 'text-accent-speaking font-semibold'
-                  : 'text-accent-listening'
-              }
-            >
-              {connectionStatus}
-            </span>
-          </div>
+          ) : (
+            <>
+              {/* Compact Top State Strip on Sub-Views */}
+              <div className="h-11 shrink-0 px-4 xl:px-6 border-b border-surface-border bg-[#070D19]/90 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${getCompactStateDot(assistantState)}`} />
+                  <h1 className="font-mono text-xs font-bold tracking-wider text-hud-primary truncate">
+                    {VIEW_LABELS[activeView]}
+                  </h1>
+                  <span className="hidden sm:inline font-mono text-[10px] text-hud-dim">
+                    {assistantState}
+                  </span>
+                </div>
 
-          {/* Assistant State Badge */}
-          <div
-            className={`flex items-center space-x-2 px-3 py-1 rounded-full border transition-all duration-300 ${getStateColor(
-              assistantState
-            )}`}
-          >
-            <span className={`w-2 h-2 rounded-full ${getStateDotColor(assistantState)}`} />
-            <span className="font-bold tracking-wider">{assistantState}</span>
-          </div>
-        </div>
-      </header>
-
-      {/* 2. Main 3-Column HUD Viewport (Strict Non-Scrolling 100vh Fill) */}
-      <main className="flex-1 min-h-0 grid grid-cols-12 gap-5 p-5 overflow-hidden">
-        {/* Left Column: SystemHUD (25% / 3 cols) */}
-        <section className="col-span-3 h-full overflow-hidden">
-          <SystemHUD
-            connectionStatus={connectionStatus}
-            modelName="gpt-oss + qwen3.8"
-            toolExecutions={toolExecutions}
-            reminderAlerts={reminderAlerts}
-            onDismissAlert={dismissAlert}
-            onDirectTool={sendDirectTool}
-          />
-        </section>
-
-        {/* Center Stage: VoiceOrb + ChatFeed + Command Dock (50% / 6 cols) */}
-        <section className="col-span-6 h-full flex flex-col overflow-hidden">
-          {/* Top Half: VoiceOrb Visualizer */}
-          <div className="shrink-0 mb-3 hud-glass rounded-xl border border-surface-border">
-            <VoiceOrb
-              state={assistantState}
-              onToggleListen={handleToggleListen}
-              onInterrupt={stopSpeaking}
-            />
-          </div>
-
-          {/* Middle Half: Live Streaming Chat Feed */}
-          <div className="flex-1 min-h-0 overflow-hidden">
-            <ChatFeed
-              transcripts={transcripts}
-              toolExecutions={toolExecutions}
-              onClearHistory={clearTranscripts}
-            />
-          </div>
-
-          {/* Bottom Dock: Mic Toggle + Text Command Bar */}
-          <div className="shrink-0 pt-3">
-            <div className="hud-glass rounded-xl p-2.5 flex items-center space-x-2.5 border border-surface-border">
-              {/* Mic Toggle Button */}
-              <button
-                onClick={handleToggleListen}
-                className={`px-3.5 py-2.5 rounded-xl border flex items-center space-x-2 font-mono text-xs font-bold transition-all duration-300 shrink-0 ${
-                  assistantState === 'LISTENING'
-                    ? 'bg-accent-listening border-accent-listening text-white shadow-glow-listening animate-pulse'
-                    : 'hud-glass-interactive text-hud-primary hover:text-white hover:border-accent-listening/60'
-                }`}
-                title="Toggle Mic (Ctrl+Space)"
-              >
-                {assistantState === 'LISTENING' ? (
-                  <>
-                    <MicOff className="w-4 h-4" />
-                    <span>STOP</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-4 h-4 text-accent-listening" />
-                    <span>TALK</span>
-                  </>
-                )}
-              </button>
-
-              {/* Stop Speaking Interrupt Button */}
-              {assistantState === 'SPEAKING' && (
                 <button
-                  onClick={stopSpeaking}
-                  className="px-3 py-2.5 rounded-xl border border-red-500/40 bg-red-500/20 text-red-400 hover:bg-red-500/30 font-mono text-xs flex items-center space-x-1.5 transition-all animate-pulse shrink-0"
-                  title="Interrupt Speech"
+                  type="button"
+                  onClick={handleVoiceAction}
+                  disabled={assistantState === 'THINKING'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono text-[10px] font-semibold transition-colors shrink-0 ${
+                    assistantState === 'LISTENING'
+                      ? 'bg-accent-listening border-accent-listening text-white'
+                      : assistantState === 'SPEAKING'
+                      ? 'bg-red-500/15 border-accent-listening/50 text-red-300 hover:bg-red-500/25'
+                      : assistantState === 'THINKING'
+                      ? 'bg-[#0B1220] border-surface-border text-hud-dim opacity-50 cursor-wait'
+                      : 'bg-[#0B1220] border-surface-border text-hud-muted hover:text-neural-cyan hover:border-neural-cyan/50'
+                  }`}
                 >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  <span>STOP</span>
+                  {assistantState === 'SPEAKING' ? (
+                    <>
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>STOP</span>
+                    </>
+                  ) : assistantState === 'LISTENING' ? (
+                    <>
+                      <MicOff className="w-3 h-3" />
+                      <span>FINISH</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-3 h-3" />
+                      <span>TALK</span>
+                    </>
+                  )}
                 </button>
+              </div>
+
+              {activeView === 'tools' && (
+                <ToolsPanel onDirectTool={sendDirectTool} />
               )}
 
-              {/* Text Command Input Form */}
-              <form onSubmit={handleSubmit} className="flex-1 flex items-center space-x-2">
-                <input
-                  type="text"
-                  value={inputCommand}
-                  onChange={(e) => setInputCommand(e.target.value)}
-                  placeholder="Enter command or question... (e.g. 'Set volume to 40' or 'Summarize file')"
-                  className="w-full bg-black/50 border border-surface-border rounded-xl px-3.5 py-2 text-xs text-hud-primary placeholder-hud-dim focus:outline-none focus:border-accent-idle focus:ring-1 focus:ring-accent-idle transition-all"
+              {activeView === 'docs' && (
+                <FileDropzone
+                  activeContext={activeContext}
+                  isUploading={isUploading}
+                  statusMessage={statusMessage}
+                  onUploadFile={uploadFile}
+                  onClearContext={clearContext}
+                  onDismissStatus={dismissStatus}
                 />
+              )}
 
-                <button
-                  type="submit"
-                  disabled={!inputCommand.trim()}
-                  className="px-3.5 py-2 rounded-xl border border-accent-idle/50 bg-accent-idle/20 text-accent-idle hover:bg-accent-idle hover:text-white font-mono text-xs flex items-center space-x-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                  title="Send text command"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>SEND</span>
-                </button>
-              </form>
-            </div>
-          </div>
-        </section>
+              {activeView === 'activity' && (
+                <ActivityPanel
+                  toolExecutions={toolExecutions}
+                  alertHistory={alertHistory}
+                  onDismissAlert={handleDismissAlert}
+                />
+              )}
+            </>
+          )}
+        </main>
 
-        {/* Right Column: FileDropzone (25% / 3 cols) */}
-        <section className="col-span-3 h-full overflow-hidden">
-          <FileDropzone />
-        </section>
-      </main>
+        {/* Permanent Right Transcript & Command Dock */}
+        <TranscriptDock
+          assistantState={assistantState}
+          transcripts={transcripts}
+          toolExecutions={toolExecutions}
+          reminderAlerts={reminderAlerts}
+          activeContext={activeContext}
+          isUploading={isUploading}
+          uploadStatus={statusMessage}
+          inputCommand={inputCommand}
+          inputRef={commandInputRef}
+          onInputChange={setInputCommand}
+          onSubmitCommand={handleSubmit}
+          onVoiceAction={handleVoiceAction}
+          onStopSpeaking={stopSpeaking}
+          onDismissAlert={handleDismissAlert}
+          onClearTranscripts={clearTranscripts}
+          onUploadFile={uploadFile}
+          onClearDocContext={clearContext}
+          onDismissUploadStatus={dismissStatus}
+          onOpenDocs={() => setActiveView('docs')}
+          onOpenActivity={() => setActiveView('activity')}
+          onQuickPrompt={handlePrefillPrompt}
+        />
+      </div>
     </div>
   );
 };

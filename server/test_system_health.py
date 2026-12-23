@@ -15,7 +15,8 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from server.main import DIRECT_TOOL_REGISTRY, parse_imperative_os_command
+from fastapi.testclient import TestClient
+from server.main import DIRECT_TOOL_REGISTRY, app, parse_imperative_os_command
 from server.tools import system_health
 from server.tools.system_health import (
     HealthMonitorDaemon,
@@ -279,6 +280,94 @@ def test_daemon_lifecycle():
     print("  [OK] HealthMonitorDaemon start/stop lifecycle verified without thread leaks.")
 
 
+def test_api_metrics_endpoint():
+    print("[TEST 6/6] Testing GET /api/metrics endpoint contracts and fallbacks...")
+    # Do not enter context manager so FastAPI lifespan daemons/DB init do not run.
+    client = TestClient(app)
+    expected_keys = {
+        "cpu_percent",
+        "ram_percent",
+        "ram_available_gb",
+        "battery_percent",
+        "battery_plugged",
+        "has_battery",
+        "status",
+    }
+
+    # 1. Mocked laptop with battery
+    laptop_payload = {
+        "status": "success",
+        "cpu_percent": 18.44,
+        "ram_percent": 61.26,
+        "ram_available_gb": 6.18,
+        "ram_total_gb": 16.0,
+        "battery": {"status": "success", "percent": 72, "plugged": False, "seconds_left": 7200, "message": "ok"},
+        "message": "ok",
+    }
+    with mock.patch("server.main.system_health.get_system_metrics", return_value=laptop_payload):
+        resp = client.get("/api/metrics")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert set(data.keys()) == expected_keys
+        assert data == {
+            "cpu_percent": 18.4,
+            "ram_percent": 61.3,
+            "ram_available_gb": 6.2,
+            "battery_percent": 72,
+            "battery_plugged": False,
+            "has_battery": True,
+            "status": "success",
+        }
+
+    # 2. Mocked AC-only desktop (no battery)
+    desktop_payload = {
+        "status": "success",
+        "cpu_percent": 9.1,
+        "ram_percent": 40.5,
+        "ram_available_gb": 19.0,
+        "ram_total_gb": 32.0,
+        "battery": {"status": "unavailable", "percent": 100, "plugged": True, "seconds_left": None, "message": "AC"},
+        "message": "ok",
+    }
+    with mock.patch("server.main.system_health.get_system_metrics", return_value=desktop_payload):
+        resp = client.get("/api/metrics")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert set(data.keys()) == expected_keys
+        assert data["has_battery"] is False
+        assert data["battery_percent"] is None
+        assert data["battery_plugged"] is None
+        assert data["status"] == "success"
+
+    # 3. Mocked error state
+    with mock.patch("server.main.system_health.get_system_metrics", return_value={"status": "error", "message": "boom"}):
+        resp = client.get("/api/metrics")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert set(data.keys()) == expected_keys
+        assert data == {
+            "cpu_percent": None,
+            "ram_percent": None,
+            "ram_available_gb": None,
+            "battery_percent": None,
+            "battery_plugged": None,
+            "has_battery": False,
+            "status": "error",
+        }
+
+    # 4. Live host snapshot
+    live_resp = client.get("/api/metrics")
+    assert live_resp.status_code == 200
+    live = live_resp.json()
+    assert set(live.keys()) == expected_keys
+    assert live["status"] == "success"
+    assert 0.0 <= live["cpu_percent"] <= 100.0
+    assert 0.0 <= live["ram_percent"] <= 100.0
+    assert live["ram_available_gb"] > 0.0
+    print(f"  -> Live /api/metrics: {live}")
+    print("  [OK] GET /api/metrics endpoint verified.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO BATTERY, POWER & HEALTH GUARD VERIFICATION")
@@ -289,6 +378,7 @@ if __name__ == "__main__":
         test_battery_guard_hysteresis_state_machine()
         test_intent_router_patterns()
         test_daemon_lifecycle()
+        test_api_metrics_endpoint()
         print("\n==================================================")
         print("  ALL SYSTEM HEALTH VERIFICATION TESTS PASSED [OK]")
         print("==================================================")

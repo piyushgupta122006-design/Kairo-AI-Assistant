@@ -66,6 +66,16 @@ class ContextResponse(BaseModel):
     truncated: bool = False
 
 
+class MetricsResponse(BaseModel):
+    cpu_percent: Optional[float] = None
+    ram_percent: Optional[float] = None
+    ram_available_gb: Optional[float] = None
+    battery_percent: Optional[int] = None
+    battery_plugged: Optional[bool] = None
+    has_battery: bool = False
+    status: str = "success"
+
+
 # Active session document context for AI reasoning
 active_file_context: Dict[str, Any] = {
     "filename": None,
@@ -688,6 +698,29 @@ app.add_middleware(
 @app.get("/health", response_model=HealthResponse)
 async def health_check() -> HealthResponse:
     return HealthResponse(state=manager.current_state)
+
+
+@app.get("/api/metrics", response_model=MetricsResponse)
+async def get_metrics() -> MetricsResponse:
+    metrics = await asyncio.to_thread(system_health.get_system_metrics)
+    if metrics.get("status") != "success":
+        return MetricsResponse(status="error")
+
+    bat = metrics.get("battery") or {}
+    has_battery = bat.get("status") == "success"
+    return MetricsResponse(
+        cpu_percent=round(float(metrics.get("cpu_percent", 0.0)), 1),
+        ram_percent=round(float(metrics.get("ram_percent", 0.0)), 1),
+        ram_available_gb=round(float(metrics.get("ram_available_gb", 0.0)), 1),
+        battery_percent=(
+            int(bat["percent"]) if has_battery and bat.get("percent") is not None else None
+        ),
+        battery_plugged=(
+            bool(bat["plugged"]) if has_battery and "plugged" in bat else None
+        ),
+        has_battery=has_battery,
+        status="success",
+    )
 
 
 # --- Universal File Reader REST Endpoints ---

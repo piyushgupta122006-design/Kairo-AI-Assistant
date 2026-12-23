@@ -9,15 +9,20 @@ export default {
     extend: {
       colors: {
         obsidian: {
-          DEFAULT: '#090D16',
-          900: '#060910',
-          800: '#090D16',
-          700: '#0F172A',
+          DEFAULT: '#060B14',
+          900: '#04080F',
+          800: '#060B14',
+          700: '#0B1220',
+          600: '#111B2E',
+        },
+        neural: {
+          cyan: '#22D3EE',
+          violet: '#8B5CF6',
         },
         surface: {
-          glass: 'rgba(17, 24, 39, 0.75)',
-          border: 'rgba(255, 255, 255, 0.08)',
-          card: 'rgba(15, 23, 42, 0.65)',
+          glass: '#0B1220',
+          border: 'rgba(148, 163, 184, 0.14)',
+          card: '#0E1728',
         },
         accent: {
           idle: '#3B82F6',       // Electric Blue
@@ -26,10 +31,10 @@ export default {
           speaking: '#10B981',   // Emerald Wave
         },
         hud: {
-          primary: '#F9FAFB',
-          muted: '#9CA3AF',
-          dim: '#4B5563',
-          border: 'rgba(255, 255, 255, 0.1)',
+          primary: '#F8FAFC',
+          muted: '#94A3B8',
+          dim: '#64748B',
+          border: 'rgba(148, 163, 184, 0.16)',
         },
       },
       fontFamily: {
@@ -37,14 +42,26 @@ export default {
         mono: ['JetBrains Mono', 'monospace'],
       },
       boxShadow: {
-        'glow-idle': '0 0 25px rgba(59, 130, 246, 0.35)',
-        'glow-listening': '0 0 30px rgba(239, 68, 68, 0.45)',
-        'glow-thinking': '0 0 25px rgba(245, 158, 11, 0.4)',
-        'glow-speaking': '0 0 30px rgba(16, 185, 129, 0.45)',
+        'glow-idle': '0 0 22px rgba(34, 211, 238, 0.24)',
+        'glow-listening': '0 0 26px rgba(239, 68, 68, 0.36)',
+        'glow-thinking': '0 0 24px rgba(245, 158, 11, 0.32)',
+        'glow-speaking': '0 0 26px rgba(16, 185, 129, 0.36)',
+      },
+      keyframes: {
+        'neural-breathe': {
+          '0%, 100%': { transform: 'scale(1)', opacity: '0.78' },
+          '50%': { transform: 'scale(1.045)', opacity: '1' },
+        },
+        'spin-reverse': {
+          '0%': { transform: 'rotate(360deg)' },
+          '100%': { transform: 'rotate(0deg)' },
+        },
       },
       animation: {
         'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-        'spin-slow': 'spin 8s linear infinite',
+        'spin-slow': 'spin 12s linear infinite',
+        'spin-reverse-slow': 'spin-reverse 18s linear infinite',
+        'neural-breathe': 'neural-breathe 4s ease-in-out infinite',
       },
     },
   },

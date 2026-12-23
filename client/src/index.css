@@ -9,50 +9,81 @@
 body {
   margin: 0;
   padding: 0;
-  background-color: #090D16;
-  color: #F9FAFB;
+  background-color: #060B14;
+  color: #F8FAFC;
   font-family: 'Inter', system-ui, sans-serif;
   height: 100vh;
   width: 100vw;
   overflow: hidden;
 }
 
-/* Tactical HUD Glass Card */
-.hud-glass {
-  background: rgba(17, 24, 39, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+/* Lightweight static CSS neural grid (zero canvas/WebGL/blur overhead) */
+.neural-grid-bg {
+  background-color: #060B14;
+  background-image:
+    radial-gradient(ellipse 60% 50% at 38% 50%, rgba(34, 211, 238, 0.08) 0%, transparent 70%),
+    radial-gradient(ellipse 50% 45% at 45% 28%, rgba(139, 92, 246, 0.06) 0%, transparent 72%),
+    linear-gradient(to right, rgba(34, 211, 238, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
 }
 
-.hud-glass-interactive {
-  background: rgba(17, 24, 39, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+/* Crisp low-GPU obsidian panel (no backdrop-filter) */
+.neural-panel {
+  background: linear-gradient(180deg, rgba(14, 23, 40, 0.96) 0%, rgba(9, 15, 27, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
 }
 
-.hud-glass-interactive:hover {
-  background: rgba(30, 41, 59, 0.85);
-  border-color: rgba(255, 255, 255, 0.18);
+.neural-panel-interactive {
+  background: linear-gradient(180deg, rgba(14, 23, 40, 0.97) 0%, rgba(11, 18, 32, 0.99) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.neural-panel-interactive:hover {
+  border-color: rgba(34, 211, 238, 0.45);
+  background: linear-gradient(180deg, rgba(19, 31, 52, 0.98) 0%, rgba(11, 18, 32, 1) 100%);
+}
+
+/* Hub module card uses near-solid opaque fill so SVG traces never bleed through text */
+.neural-node-card {
+  background-color: rgba(11, 18, 32, 0.97);
+  background-image: linear-gradient(180deg, rgba(17, 27, 46, 0.96) 0%, rgba(11, 18, 32, 0.99) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.neural-node-card:hover {
+  border-color: rgba(34, 211, 238, 0.5);
+  transform: translateY(-1px);
 }
 
 /* Custom Tactical Scrollbars */
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.5);
+  background: rgba(6, 11, 20, 0.7);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: rgba(34, 211, 238, 0.45);
+}
+
+/* Accessibility: respect reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
