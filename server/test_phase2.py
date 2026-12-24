@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 import urllib.request
 import wave
 import numpy as np
@@ -49,6 +50,30 @@ def test_os_control():
     assert code_cmd is not None, "Failed to resolve VS Code command list"
     print(f"[OK] os_control._resolve_executable resolved Chrome: {chrome_cmd}")
     print(f"[OK] os_control._resolve_executable resolved Code: {code_cmd}")
+
+    # 5b. Console Isolation for cmd vs GUI apps (mocked; no live windows spawned)
+    expected_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    with patch.object(os_control.subprocess, "Popen") as mock_popen:
+        cmd_res = os_control.launch_app("cmd")
+    assert cmd_res["status"] == "success", f"launch_app('cmd') failed: {cmd_res}"
+    mock_popen.assert_called_once()
+    _, popen_kwargs = mock_popen.call_args
+    assert popen_kwargs.get("shell") is False, f"Expected shell=False, got: {popen_kwargs}"
+    assert popen_kwargs.get("creationflags") == expected_flags, (
+        f"Expected CREATE_NEW_CONSOLE ({expected_flags}), got: {popen_kwargs.get('creationflags')}"
+    )
+    print(f"[OK] os_control.launch_app('cmd') passed CREATE_NEW_CONSOLE ({expected_flags}) to Popen")
+
+    with patch.object(os_control.subprocess, "Popen") as mock_popen:
+        notepad_res = os_control.launch_app("notepad")
+    assert notepad_res["status"] == "success", f"launch_app('notepad') failed: {notepad_res}"
+    mock_popen.assert_called_once()
+    _, notepad_kwargs = mock_popen.call_args
+    assert notepad_kwargs.get("shell") is False, f"Expected shell=False, got: {notepad_kwargs}"
+    assert "creationflags" not in notepad_kwargs, (
+        f"Did not expect creationflags for GUI app 'notepad', got: {notepad_kwargs}"
+    )
+    print("[OK] os_control.launch_app('notepad') omitted creationflags")
 
     # 6. Screenshot (graceful handling)
     s_res = os_control.take_screenshot()

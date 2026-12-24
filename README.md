@@ -1,12 +1,12 @@
 # Kairo Desktop Assistant
 
-Local-first Windows voice and text AI assistant built with FastAPI, WebSockets, Groq dual-model inference, native SAPI5 speech synthesis, and a React/Vite/Tailwind HUD.
+Local-first Windows voice and text AI assistant built with FastAPI, WebSockets, Groq dual-model inference, native SAPI5 speech synthesis, and a React/Vite/Tailwind Neural Hub Hybrid UI.
 
-Current shipped state: **Phase 7 complete + Pre-Phase 8 Pass A (`867c3b0`)**.
+Current shipped state: **Phase 8 complete (`79afd19`)**.
 
 ## Capabilities
 
-- **Multimodal voice & text HUD:** Real-time WebSocket state streaming (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`), `Ctrl+Space` push-to-talk, modality mirroring (voice replies spoken; text replies stay text-only), and instant `stop`/`chup`/`cancel` dismissal.
+- **Neural Hub Hybrid UI:** Zero-blur obsidian desktop hub (`TopTelemetryBar`, `NavRail`, `NeuralHubStage`, `ToolsPanel`, `ActivityPanel`, `TranscriptDock`, and `VoiceOrb`), live `GET /api/metrics` polling, real-time WebSocket state streaming (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`), `Ctrl+Space` push-to-talk, modality mirroring (voice replies spoken; text replies stay text-only), and instant `stop`/`chup`/`cancel` dismissal.
 - **Audio DSP, VAD & barge-in:** `sounddevice` + `wave` capture with FFT vocal-band VAD, adaptive ambient noise floor, bounded TTS-onset barge-in, lexical echo cancellation, and Unicode-safe Whisper junk filtering.
 - **Dual-model Groq brain:** Primary reasoning & tool-calling via `openai/gpt-oss-120b` (13 JSON tools, anti-hallucination retry on tool validation errors) paired with stateless screen vision via `qwen/qwen3.8-27b` (plain-text history isolation).
 - **Windows OS automation:** Master volume/mute (`pycaw`), workstation lock (`LockWorkStation`), saved screenshots, and whitelisted app launching (`notepad`, `calc`, `chrome`, `code`, `explorer`, `terminal`, `cmd`) with English/Hinglish fast-path routing.
@@ -27,7 +27,7 @@ Current shipped state: **Phase 7 complete + Pre-Phase 8 Pass A (`867c3b0`)**.
 Kairo-AI-Assistent/
 ├── start_kairo.bat             # One-click launcher for backend (8000) & frontend (5173)
 ├── server/
-│   ├── main.py                 # FastAPI server, REST/WS endpoints, fast-path router
+│   ├── main.py                 # FastAPI server, REST (/health, /api/metrics, /api/upload, /api/context) & WS /ws, fast-path router
 │   ├── config.py               # Environment & VAD/barge-in configuration
 │   ├── requirements.txt
 │   ├── core/                   # llm.py, stt.py, tts.py, memory_db.py
@@ -39,7 +39,12 @@ Kairo-AI-Assistent/
 ├── client/
 │   ├── package.json
 │   ├── vite.config.ts          # Dev server (:5173) with /api & /ws proxies to :8000
-│   └── src/                    # App.tsx, hooks/, types/, components/
+│   └── src/
+│       ├── App.tsx             # Neural Hub shell & global Ctrl+Space handler
+│       ├── hooks/              # useAssistantSocket, useSystemMetrics, useDocumentContext
+│       ├── types/              # assistant.ts WebSocket & state contracts
+│       └── components/         # TopTelemetryBar, NavRail, NeuralHubStage, VoiceOrb,
+│                               # ToolsPanel, ActivityPanel, TranscriptDock, ChatFeed, FileDropzone
 └── docs/
     ├── ARCHITECTURE.md         # Current technical architecture
     ├── TASKS.md                # Implementation roadmap

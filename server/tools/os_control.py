@@ -249,8 +249,11 @@ def launch_app(app_name: str) -> Dict[str, Any]:
         }
 
     try:
+        popen_kwargs: Dict[str, Any] = {"shell": False}
+        if normalized in {"cmd", "terminal"} and Path(cmd[0]).stem.lower() in {"cmd", "powershell", "pwsh"}:
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
         # Never pass shell=True
-        subprocess.Popen(cmd, shell=False)
+        subprocess.Popen(cmd, **popen_kwargs)
         logger.info(f"Launched application: {normalized} with command: {cmd}")
         return {
             "status": "success",
