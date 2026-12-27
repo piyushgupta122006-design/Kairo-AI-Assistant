@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -355,6 +356,138 @@ def test_router_anti_collision_hud_and_async_dispatch():
     print("  [OK] Router anti-collision, HUD compact normalization, and async command dispatch verified.")
 
 
+def test_post_tool_fallback_and_dynamic_date():
+    print("[TEST 5/5] Testing honest post-tool fallback and dynamic per-request date injection...")
+
+    def _make_tool_call(call_id: str, name: str, args: dict):
+        tc = mock.MagicMock()
+        tc.id = call_id
+        tc.function = mock.MagicMock()
+        tc.function.name = name
+        tc.function.arguments = json.dumps(args)
+        return tc
+
+    # (a) All tools failed + post-tool completion exception
+    ws_call = _make_tool_call("call_fail_1", "web_search", {"query": "xyzzy nonexistent query"})
+    msg_fail_t1 = mock.MagicMock(content=None, tool_calls=[ws_call])
+    fake_cm_empty, _ = _make_mock_ddgs(return_value=[])
+    with (
+        mock.patch.object(web_search, "DDGS", return_value=fake_cm_empty),
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_fail_t1)]),
+                RuntimeError("400 tool_use_failed"),
+            ],
+        ),
+    ):
+        res_fail = llm.groq_brain.process_message("search xyzzy nonexistent query", history=[])
+
+    assert res_fail.text != "Actions executed successfully."
+    assert "success" not in res_fail.text.lower()
+    assert "couldn't complete" in res_fail.text.lower()
+    assert "no web search results" in res_fail.text.lower()
+
+    # (a2) Failed tool + empty HTTP 200 post-tool content must NOT claim "Action completed."
+    with (
+        mock.patch.object(web_search, "DDGS", return_value=fake_cm_empty),
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_fail_t1)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content="   ", tool_calls=None))]),
+            ],
+        ),
+    ):
+        res_empty = llm.groq_brain.process_message("search xyzzy nonexistent query", history=[])
+
+    assert res_empty.text != "Action completed."
+    assert "couldn't complete" in res_empty.text.lower()
+
+    # (a3) Partial failure (1 succeeded, 1 failed) + post-tool completion exception
+    vol_call = _make_tool_call("call_ok_1", "set_volume", {"level": 50})
+    ws_fail_call = _make_tool_call("call_fail_2", "web_search", {"query": "missing topic"})
+    msg_partial_t1 = mock.MagicMock(content=None, tool_calls=[vol_call, ws_fail_call])
+    with (
+        mock.patch.dict(
+            llm.TOOL_REGISTRY,
+            {"set_volume": lambda level: {"status": "success", "message": f"Volume set to {level} percent."}},
+        ),
+        mock.patch.object(web_search, "DDGS", return_value=fake_cm_empty),
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_partial_t1)]),
+                RuntimeError("400 tool_use_failed"),
+            ],
+        ),
+    ):
+        res_partial = llm.groq_brain.process_message("set volume to 50 and search missing topic", history=[])
+
+    assert res_partial.text != "Actions executed successfully."
+    assert "1 of 2" in res_partial.text
+    assert "failed" in res_partial.text.lower()
+
+    # (b) All tools succeeded + post-tool completion exception
+    msg_ok_t1 = mock.MagicMock(content=None, tool_calls=[vol_call])
+    with (
+        mock.patch.dict(
+            llm.TOOL_REGISTRY,
+            {"set_volume": lambda level: {"status": "success", "message": f"Volume set to {level} percent."}},
+        ),
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_ok_t1)]),
+                RuntimeError("Groq API timeout"),
+            ],
+        ),
+    ):
+        res_ok = llm.groq_brain.process_message("set volume to 50", history=[])
+
+    assert res_ok.text == "Volume set to 50 percent."
+
+    # Helper scoping checks: whitespace detail and non-web_search "no results found"
+    assert llm._build_post_tool_fallback([{"tool": "set_volume", "status": "error", "detail": "   "}]) == (
+        "I couldn't complete that action: set_volume failed"
+    )
+    assert llm._is_failed_tool_event(
+        {"tool": "list_reminders", "status": "success", "detail": "No results found."}
+    ) is False
+    assert llm._is_failed_tool_event(
+        {"tool": "web_search", "status": "success", "detail": "No results found."}
+    ) is True
+
+    # (c) Dynamic per-request date injected into system prompt
+    captured_system_prompts = []
+
+    def _capture_create(**kwargs):
+        captured_system_prompts.append(kwargs["messages"][0]["content"])
+        return mock.MagicMock(choices=[mock.MagicMock(message=mock.MagicMock(content="Okay.", tool_calls=None))])
+
+    with (
+        mock.patch.object(llm, "datetime") as mock_dt,
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(llm.groq_brain.client.chat.completions, "create", side_effect=_capture_create),
+    ):
+        mock_dt.now.return_value = datetime(2027, 3, 15, 10, 30, 0)
+        llm.groq_brain.process_message("latest AI news", history=[])
+        mock_dt.now.return_value = datetime(2028, 1, 2, 9, 0, 0)
+        llm.groq_brain.process_message("latest Gemini updates", history=[])
+
+    assert "Current date: 2027-03-15" in captured_system_prompts[0]
+    assert "Current date: 2028-01-02" in captured_system_prompts[1]
+    print("  [OK] Honest post-tool fallbacks (error, empty, partial, success), helper guards, and dynamic date verified.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO Live Web Search Verification Suite")
@@ -364,8 +497,9 @@ if __name__ == "__main__":
         test_search_web_error_resilience()
         test_llm_web_search_schema_prompt_and_isolation()
         test_router_anti_collision_hud_and_async_dispatch()
+        test_post_tool_fallback_and_dynamic_date()
         print("\n==================================================")
-        print("  ALL 4 WEB SEARCH & ANTI-COLLISION TESTS PASSED [OK]")
+        print("  ALL 5 WEB SEARCH, LLM FALLBACK & DATE TESTS PASSED [OK]")
         print("==================================================")
     finally:
         main.tts_worker.shutdown()

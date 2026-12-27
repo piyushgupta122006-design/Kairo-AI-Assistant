@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import logging
 from pathlib import Path
@@ -289,6 +290,37 @@ def _sanitize_web_spoken_text(text: str) -> str:
     return _sanitize_spoken_text(cleaned)
 
 
+def _is_failed_tool_event(event: Dict[str, Any]) -> bool:
+    """Return True if a recorded tool event indicates an error or web-search no-results failure."""
+    if str(event.get("status", "")).lower() != "success":
+        return True
+    if str(event.get("tool", "")).lower() == "web_search":
+        detail_lower = str(event.get("detail", "")).lower()
+        return "no results found" in detail_lower or "no web search results" in detail_lower
+    return False
+
+
+def _build_post_tool_fallback(tool_events: List[Dict[str, Any]]) -> str:
+    """Build an honest concise fallback reply from actual tool results."""
+    if not tool_events:
+        return "I could not complete that request right now."
+
+    succeeded = [e for e in tool_events if not _is_failed_tool_event(e)]
+    failed = [e for e in tool_events if _is_failed_tool_event(e)]
+
+    if failed and not succeeded:
+        reasons = [str(e.get("detail") or "").strip() or f"{e.get('tool', 'Tool')} failed" for e in failed]
+        return f"I couldn't complete that action: {'; '.join(reasons)}"
+
+    if failed and succeeded:
+        reasons = [str(e.get("detail") or "").strip() or f"{e.get('tool', 'Tool')} failed" for e in failed]
+        return f"Completed {len(succeeded)} of {len(tool_events)} actions; failed: {'; '.join(reasons)}"
+
+    if len(succeeded) == 1 and str(succeeded[0].get("detail") or "").strip():
+        return str(succeeded[0]["detail"]).strip()
+    return f"Completed {len(succeeded)} actions."
+
+
 def analyze_screen_tool(question: Optional[str] = None) -> Dict[str, Any]:
     """Capture the active screen in memory and inspect it via the isolated vision model."""
     cap = screen_vision.capture_screen_base64()
@@ -500,7 +532,8 @@ class GroqBrain:
         Maintains bounded chat history and selective document context injection.
         Note: Call this inside asyncio.to_thread when invoked from FastAPI.
         """
-        messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        current_date = datetime.now().strftime("%Y-%m-%d")
+        messages: List[Dict[str, Any]] = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nCurrent date: {current_date}"}]
 
         # Selective Document Context Injection (Prevent Token Blowout)
         if _should_inject_document_context(prompt, file_context):
@@ -624,10 +657,10 @@ class GroqBrain:
                     temperature=0.1,
                     max_tokens=300,
                 )
-                final_text = second_response.choices[0].message.content or "Action completed."
+                final_text = (second_response.choices[0].message.content or "").strip() or _build_post_tool_fallback(tool_events)
             except Exception as e:
                 logger.error(f"Error getting post-tool completion: {e}")
-                final_text = "Actions executed successfully."
+                final_text = _build_post_tool_fallback(tool_events)
         else:
             final_text = response_message.content or "Acknowledged."
 
