@@ -10,7 +10,7 @@ import {
 } from './types/assistant';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { NavRail } from './components/NavRail';
-import { NeuralHubStage } from './components/NeuralHubStage';
+import { NeuralHubStage, ModulePulseMap } from './components/NeuralHubStage';
 import { ToolsPanel } from './components/ToolsPanel';
 import { FileDropzone } from './components/FileDropzone';
 import { ActivityPanel } from './components/ActivityPanel';
@@ -94,15 +94,46 @@ export const App: React.FC = () => {
   } = useDocumentContext();
 
   const [activeView, setActiveView] = useState<NavView>('hub');
+  const [isDockOpen, setIsDockOpen] = useState(true);
   const [inputCommand, setInputCommand] = useState('');
   const [alertHistory, setAlertHistory] = useState<ReminderHistoryItem[]>([]);
-  const [activeModulePulse, setActiveModulePulse] = useState<{
-    id: ModuleId;
-    status: 'success' | 'error';
-  } | null>(null);
+  const [modulePulses, setModulePulses] = useState<ModulePulseMap>({});
 
   const commandInputRef = useRef<HTMLInputElement>(null);
   const lastSeenToolIdRef = useRef<string | null>(null);
+  const prevDocKeyRef = useRef<string | null>(null);
+  const pulseTimersRef = useRef<Map<ModuleId, ReturnType<typeof setTimeout>>>(new Map());
+  const pulseTokenRef = useRef(0);
+
+  // Clear all active module pulse timers strictly on unmount
+  useEffect(() => {
+    const timers = pulseTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  const triggerModulePulse = useCallback((moduleId: ModuleId, status: 'success' | 'error') => {
+    const existingTimer = pulseTimersRef.current.get(moduleId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    const token = ++pulseTokenRef.current;
+    setModulePulses((prev) => ({ ...prev, [moduleId]: { status, token } }));
+
+    const timer = setTimeout(() => {
+      pulseTimersRef.current.delete(moduleId);
+      setModulePulses((prev) => {
+        const current = prev[moduleId];
+        if (!current || current.token !== token) return prev;
+        const next = { ...prev };
+        delete next[moduleId];
+        return next;
+      });
+    }, 6000);
+    pulseTimersRef.current.set(moduleId, timer);
+  }, []);
 
   // Sync incoming reminder alerts into session history so dismissed alerts stay visible in Activity
   useEffect(() => {
@@ -116,24 +147,39 @@ export const App: React.FC = () => {
     });
   }, [reminderAlerts]);
 
-  // Pulse matching Hub module card for 6s after each new tool execution
+  // Pulse every newly appended tool execution without clobbering concurrent module timers
   useEffect(() => {
     if (toolExecutions.length === 0) return;
-    const latest = toolExecutions[toolExecutions.length - 1];
-    if (latest.id === lastSeenToolIdRef.current) return;
-    lastSeenToolIdRef.current = latest.id;
 
-    const moduleId = mapToolToModule(latest.tool);
-    if (!moduleId) return;
+    let startIndex = 0;
+    if (lastSeenToolIdRef.current !== null) {
+      const lastIdx = toolExecutions.findIndex((item) => item.id === lastSeenToolIdRef.current);
+      startIndex = lastIdx >= 0 ? lastIdx + 1 : 0;
+    }
 
-    setActiveModulePulse({ id: moduleId, status: latest.status });
-    const timer = setTimeout(() => {
-      setActiveModulePulse((current) =>
-        current?.id === moduleId ? null : current
-      );
-    }, 6000);
-    return () => clearTimeout(timer);
-  }, [toolExecutions]);
+    const unseen = toolExecutions.slice(startIndex);
+    if (unseen.length === 0) return;
+
+    lastSeenToolIdRef.current = unseen[unseen.length - 1].id;
+    for (const exec of unseen) {
+      const moduleId = mapToolToModule(exec.tool);
+      if (moduleId) {
+        triggerModulePulse(moduleId, exec.status);
+      }
+    }
+  }, [toolExecutions, triggerModulePulse]);
+
+  // Pulse Document Reader cleanly whenever a document becomes active or changes
+  useEffect(() => {
+    const currentKey =
+      activeContext.active && activeContext.filename
+        ? `${activeContext.filename}:${activeContext.char_count}`
+        : null;
+    if (currentKey && currentKey !== prevDocKeyRef.current) {
+      triggerModulePulse('docs', 'success');
+    }
+    prevDocKeyRef.current = currentKey;
+  }, [activeContext.active, activeContext.filename, activeContext.char_count, triggerModulePulse]);
 
   // Shared voice action used by VoiceOrb, Voice module card, Mic button, and Ctrl+Space.
   // Ignores THINKING so we never open the mic mid-LLM request.
@@ -170,14 +216,34 @@ export const App: React.FC = () => {
 
   const handlePrefillPrompt = useCallback((prompt: string) => {
     setInputCommand(prompt);
-    const input = commandInputRef.current;
-    if (input) {
-      input.focus();
-      requestAnimationFrame(() => {
+    setIsDockOpen(true);
+    requestAnimationFrame(() => {
+      const input = commandInputRef.current;
+      if (input) {
+        input.focus();
         input.setSelectionRange(prompt.length, prompt.length);
-      });
-    }
+      } else {
+        requestAnimationFrame(() => {
+          const retryInput = commandInputRef.current;
+          if (retryInput) {
+            retryInput.focus();
+            retryInput.setSelectionRange(prompt.length, prompt.length);
+          }
+        });
+      }
+    });
   }, []);
+
+  const handleUploadFile = useCallback(
+    async (file: File): Promise<boolean> => {
+      const ok = await uploadFile(file);
+      if (ok) {
+        triggerModulePulse('docs', 'success');
+      }
+      return ok;
+    },
+    [uploadFile, triggerModulePulse]
+  );
 
   const handleDismissAlert = useCallback(
     (id: number) => {
@@ -210,7 +276,7 @@ export const App: React.FC = () => {
           {activeView === 'hub' ? (
             <NeuralHubStage
               assistantState={assistantState}
-              activeModulePulse={activeModulePulse}
+              modulePulses={modulePulses}
               activeContext={activeContext}
               hasDueAlerts={reminderAlerts.length > 0}
               onVoiceAction={handleVoiceAction}
@@ -273,7 +339,7 @@ export const App: React.FC = () => {
                   activeContext={activeContext}
                   isUploading={isUploading}
                   statusMessage={statusMessage}
-                  onUploadFile={uploadFile}
+                  onUploadFile={handleUploadFile}
                   onClearContext={clearContext}
                   onDismissStatus={dismissStatus}
                 />
@@ -290,8 +356,10 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* Permanent Right Transcript & Command Dock */}
+        {/* Collapsible Right Transcript & Command Dock */}
         <TranscriptDock
+          isOpen={isDockOpen}
+          onToggleOpen={() => setIsDockOpen((prev) => !prev)}
           assistantState={assistantState}
           transcripts={transcripts}
           toolExecutions={toolExecutions}
@@ -307,7 +375,7 @@ export const App: React.FC = () => {
           onStopSpeaking={stopSpeaking}
           onDismissAlert={handleDismissAlert}
           onClearTranscripts={clearTranscripts}
-          onUploadFile={uploadFile}
+          onUploadFile={handleUploadFile}
           onClearDocContext={clearContext}
           onDismissUploadStatus={dismissStatus}
           onOpenDocs={() => setActiveView('docs')}

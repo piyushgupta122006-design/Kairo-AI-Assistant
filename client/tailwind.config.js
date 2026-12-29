@@ -56,12 +56,22 @@ export default {
           '0%': { transform: 'rotate(360deg)' },
           '100%': { transform: 'rotate(0deg)' },
         },
+        'trace-flow': {
+          '0%': { strokeDashoffset: '48' },
+          '100%': { strokeDashoffset: '0' },
+        },
+        'hud-pulse': {
+          '0%, 100%': { opacity: '0.68' },
+          '50%': { opacity: '1' },
+        },
       },
       animation: {
         'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
         'spin-slow': 'spin 12s linear infinite',
         'spin-reverse-slow': 'spin-reverse 18s linear infinite',
         'neural-breathe': 'neural-breathe 4s ease-in-out infinite',
+        'trace-flow': 'trace-flow 1.4s linear infinite',
+        'hud-pulse': 'hud-pulse 2.6s ease-in-out infinite',
       },
     },
   },

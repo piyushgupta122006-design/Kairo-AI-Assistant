@@ -3,6 +3,7 @@ import { ToolExecutionItem, TranscriptItem } from '../types/assistant';
 import {
   AlertTriangle,
   CheckCircle2,
+  PanelRightClose,
   Radio,
   Terminal,
   Trash2,
@@ -14,6 +15,7 @@ interface ChatFeedProps {
   onClearHistory: () => void;
   onQuickPrompt?: (text: string) => void;
   onOpenActivity?: () => void;
+  onCollapse?: () => void;
 }
 
 const SUGGESTION_PROMPTS = [
@@ -28,6 +30,7 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
   onClearHistory,
   onQuickPrompt,
   onOpenActivity,
+  onCollapse,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -61,17 +64,30 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
           )}
         </div>
 
-        {transcripts.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearHistory}
-            className="inline-flex items-center gap-1 text-[10px] font-mono text-hud-muted hover:text-white px-2 py-1 rounded bg-[#0B1220] hover:bg-white/10 border border-surface-border transition-colors shrink-0"
-            title="Clear transcript history"
-          >
-            <Trash2 className="w-3 h-3 text-red-400" />
-            <span>Clear</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {transcripts.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearHistory}
+              className="inline-flex items-center gap-1 text-[10px] font-mono text-hud-muted hover:text-white px-2 py-1 rounded bg-[#0B1220] hover:bg-white/10 border border-surface-border transition-colors shrink-0"
+              title="Clear transcript history"
+            >
+              <Trash2 className="w-3 h-3 text-red-400" />
+              <span>Clear</span>
+            </button>
+          )}
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="Collapse transcript dock"
+              title="Collapse transcript dock"
+              className="inline-flex items-center justify-center p-1 rounded bg-[#0B1220] hover:bg-white/10 border border-surface-border text-hud-muted hover:text-neural-cyan transition-colors shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-neural-cyan"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Compact Recent Tool Badge Strip */}

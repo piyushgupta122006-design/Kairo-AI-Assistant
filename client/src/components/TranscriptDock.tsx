@@ -18,6 +18,7 @@ import {
   FileText,
   Mic,
   MicOff,
+  PanelRightOpen,
   Paperclip,
   RefreshCw,
   Send,
@@ -26,6 +27,8 @@ import {
 } from 'lucide-react';
 
 interface TranscriptDockProps {
+  isOpen: boolean;
+  onToggleOpen: () => void;
   assistantState: AssistantState;
   transcripts: TranscriptItem[];
   toolExecutions: ToolExecutionItem[];
@@ -50,6 +53,8 @@ interface TranscriptDockProps {
 }
 
 export const TranscriptDock: React.FC<TranscriptDockProps> = ({
+  isOpen,
+  onToggleOpen,
   assistantState,
   transcripts,
   toolExecutions,
@@ -85,6 +90,56 @@ export const TranscriptDock: React.FC<TranscriptDockProps> = ({
       void onUploadFile(file);
     }
   };
+
+  if (!isOpen) {
+    return (
+      <aside
+        aria-label="Transcript dock collapsed"
+        className="w-10 shrink-0 min-h-0 flex flex-col items-center py-2.5 gap-3 border-l border-surface-border bg-[#070D19] overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={onToggleOpen}
+          aria-label="Expand transcript dock"
+          title="Expand transcript dock"
+          className="w-7 h-7 rounded-md border border-surface-border bg-[#0B1220] text-hud-muted hover:text-neural-cyan hover:border-neural-cyan/50 flex items-center justify-center shrink-0 transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-neural-cyan"
+        >
+          <PanelRightOpen className="w-3.5 h-3.5" />
+        </button>
+
+        {reminderAlerts.length > 0 && (
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            aria-label={`${reminderAlerts.length} due reminders`}
+            title={`${reminderAlerts.length} due reminder(s)`}
+            className="min-w-[20px] h-5 px-1 rounded-full bg-accent-thinking text-[#060B14] font-mono text-[9px] font-bold flex items-center justify-center shrink-0"
+          >
+            {reminderAlerts.length > 9 ? '9+' : reminderAlerts.length}
+          </button>
+        )}
+
+        {activeContext.active && (
+          <span
+            aria-hidden="true"
+            title={activeContext.filename ? `Loaded: ${activeContext.filename}` : 'Document loaded'}
+            className="w-2 h-2 rounded-full bg-neural-cyan shrink-0"
+          />
+        )}
+
+        <button
+          type="button"
+          onClick={onToggleOpen}
+          className="flex-1 min-h-0 flex items-center justify-center text-hud-dim hover:text-hud-primary transition-colors focus:outline-none"
+          title="Expand transcript dock"
+        >
+          <span className="font-mono text-[10px] font-semibold tracking-[0.2em] [writing-mode:vertical-rl] rotate-180 select-none">
+            TRANSCRIPT
+          </span>
+        </button>
+      </aside>
+    );
+  }
 
   return (
     <aside className="w-[35%] min-w-[320px] max-w-[660px] shrink-0 min-h-0 flex flex-col border-l border-surface-border bg-[#070D19] overflow-hidden">
@@ -158,6 +213,7 @@ export const TranscriptDock: React.FC<TranscriptDockProps> = ({
           onClearHistory={onClearTranscripts}
           onQuickPrompt={onQuickPrompt}
           onOpenActivity={onOpenActivity}
+          onCollapse={onToggleOpen}
         />
       </div>
 
