@@ -732,6 +732,135 @@ def test_fast_path_vision_execution_and_memory_isolation():
     print("  [OK] Fast-path vision execution order, HUD normalization, DB resilience, and follow-up verified.")
 
 
+def test_compound_intent_deferral_and_non_regression():
+    print("[TEST 12/12] Testing compound-intent deferral, multi-metric telemetry, wake/filler stripping & doc context...")
+
+    compound_deferrals = [
+        "Set volume to 30% and check battery status",
+        "Set volume to 30% and what is on my screen",
+        "What is on my screen and tell me about the uploaded document",
+        "Set volume and check battery status",
+        "30% volume kar do aur battery batao",
+        "open chrome and notepad",
+        "Set volume to 30% and tell me about the uploaded document",
+        "volume 30 karo aur screen par kya hai",
+        "set volume to 50% phir notepad kholo",
+        "open chrome and mute volume",
+        "lock screen and take a screenshot",
+        "mute volume aur reminder lagao 5 minute mein",
+        "read my screen and summarize the file",
+        "set volume to 30%, also check battery",
+        "chrome aur notepad kholo",
+        "check CPU and read my screen",
+        "check my screen and check CPU",
+        "Set volume to 30% and check CPU and RAM",
+    ]
+    for phrase in compound_deferrals:
+        routed = main.parse_imperative_os_command(phrase)
+        assert routed is None, f"Compound prompt '{phrase}' hijacked fast-path into {routed}"
+
+    # Wake-word prefix, leading STT filler conjunction, and OS/telemetry collision guards
+    non_regressions = [
+        ("Hey Kairo, open file explorer", {"tool": "launch_app", "args": {"app_name": "explorer"}}),
+        ("and please open file explorer", {"tool": "launch_app", "args": {"app_name": "explorer"}}),
+        ("Kairo, check system report", {"tool": "system_status", "args": {}}),
+        ("Kairo, check system report, please", {"tool": "system_status", "args": {}}),
+        ("Kairo, check CPU on my screen", {"tool": "get_cpu", "args": {}}),
+        ("Kairo, check CPU on my screen, please", {"tool": "get_cpu", "args": {}}),
+        ("and the system set us", {"tool": "system_status", "args": {}}),
+        ("and please tell me system status", {"tool": "system_status", "args": {}}),
+        ("check CPU and RAM", {"tool": "system_status", "args": {}}),
+        ("CPU aur RAM check karo", {"tool": "system_status", "args": {}}),
+        ("check CPU and battery", {"tool": "system_status", "args": {}}),
+        ("check RAM and battery", {"tool": "system_status", "args": {}}),
+        ("stop", {"tool": "stop_assistant", "args": {}}),
+        ("chup", {"tool": "stop_assistant", "args": {}}),
+        ("cancel", {"tool": "stop_assistant", "args": {}}),
+        ("set volume to 30%", {"tool": "set_volume", "args": {"level": 30}}),
+        ("and set volume to 30%", {"tool": "set_volume", "args": {"level": 30}}),
+    ]
+    for phrase, expected in non_regressions:
+        routed = main.parse_imperative_os_command(phrase)
+        assert routed == expected, f"Non-regression failed for '{phrase}': expected {expected}, got {routed}"
+
+    # Payload conjunctions & informational CPU/RAM comparisons must NOT trip compound guard
+    assert main._is_compound_intent("set a reminder to buy milk and eggs in 5 minutes") is False
+    assert main._is_compound_intent("search for python and fastapi") is False
+    assert main.parse_imperative_os_command("search for Python and FastAPI") is None
+    assert main.parse_imperative_os_command("what is the difference between CPU and RAM") is None
+
+    # Selective document context injection for compound OS + document vs pure OS commands
+    fake_doc_ctx = {
+        "filename": "notes.pdf",
+        "content": "Quarterly roadmap and budget summary.",
+        "char_count": 37,
+        "truncated": False,
+    }
+    assert llm._should_inject_document_context(
+        "Set volume to 30% and tell me about the uploaded document", fake_doc_ctx
+    ) is True
+    assert llm._should_inject_document_context(
+        "What is on my screen and tell me about the uploaded document", fake_doc_ctx
+    ) is True
+    assert llm._should_inject_document_context("set volume to 30%", fake_doc_ctx) is False
+    assert llm._should_inject_document_context("mute volume and open file explorer", fake_doc_ctx) is False
+    assert llm._should_inject_document_context("open file explorer", fake_doc_ctx) is False
+
+    # Mocked async handle_user_command deferral verification (zero live Groq API calls)
+    async def _run_deferral_checks():
+        orig_state = main.manager.current_state
+        orig_doc_ctx = dict(main.active_file_context)
+        broadcasted = []
+
+        async def _fake_broadcast(msg):
+            broadcasted.append(msg)
+
+        try:
+            main.active_file_context.clear()
+            main.active_file_context.update(fake_doc_ctx)
+
+            mock_set_vol = mock.MagicMock(return_value={"status": "success", "message": "Volume set to 30%"})
+            mock_get_bat = mock.MagicMock(return_value={"status": "success", "message": "Battery is at 80%"})
+
+            with (
+                mock.patch.object(main.manager, "broadcast", side_effect=_fake_broadcast),
+                mock.patch.dict(
+                    main.DIRECT_TOOL_REGISTRY,
+                    {"set_volume": mock_set_vol, "get_battery": mock_get_bat},
+                ),
+                mock.patch.object(main.groq_brain, "process_vision_message") as mock_direct_vision,
+                mock.patch.object(
+                    main.groq_brain,
+                    "process_message",
+                    return_value=main.LLMResult(text="Done.", tool_events=[]),
+                ) as mock_process,
+            ):
+                prompts = [
+                    "Set volume to 30% and check battery status",
+                    "Set volume to 30% and what is on my screen",
+                    "What is on my screen and tell me about the uploaded document",
+                ]
+                for p in prompts:
+                    await main.handle_user_command(p, is_voice=False)
+
+                mock_set_vol.assert_not_called()
+                mock_get_bat.assert_not_called()
+                mock_direct_vision.assert_not_called()
+                assert mock_process.call_count == 3
+                for idx, p in enumerate(prompts):
+                    call = mock_process.call_args_list[idx]
+                    assert call.args == (p,)
+                    assert call.kwargs["file_context"] is main.active_file_context
+                assert main.manager.current_state == "IDLE"
+        finally:
+            main.manager.current_state = orig_state
+            main.active_file_context.clear()
+            main.active_file_context.update(orig_doc_ctx)
+
+    asyncio.run(_run_deferral_checks())
+    print("  [OK] Compound deferrals, multi-metric telemetry, collision guards, doc context & async routing verified.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO In-Memory Screen Vision Verification Suite")
@@ -748,8 +877,9 @@ if __name__ == "__main__":
         test_followup_text_turn_plain_text_compatibility()
         test_fast_path_vision_router()
         test_fast_path_vision_execution_and_memory_isolation()
+        test_compound_intent_deferral_and_non_regression()
         print("\n==================================================")
-        print("  ALL 11 SCREEN VISION, FAST-PATH & DUAL-MODEL TESTS PASSED [OK]")
+        print("  ALL 12 SCREEN VISION, FAST-PATH & DUAL-MODEL TESTS PASSED [OK]")
         print("==================================================")
     finally:
         main.tts_worker.shutdown()

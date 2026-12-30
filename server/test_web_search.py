@@ -488,6 +488,150 @@ def test_post_tool_fallback_and_dynamic_date():
     print("  [OK] Honest post-tool fallbacks (error, empty, partial, success), helper guards, and dynamic date verified.")
 
 
+def test_sequential_multi_round_tool_loop():
+    print("[TEST 6/6] Testing bounded sequential multi-round tool loop (MAX_TOOL_ROUNDS=3)...")
+    assert llm.MAX_TOOL_ROUNDS == 3
+
+    def _make_tool_call(call_id: str, name: str, args: dict):
+        tc = mock.MagicMock()
+        tc.id = call_id
+        tc.function = mock.MagicMock()
+        tc.function.name = name
+        tc.function.arguments = json.dumps(args)
+        return tc
+
+    # 1. 2-round sequential tool sequence: set_volume(30) -> get_battery_status() -> combined reply
+    tc_vol = _make_tool_call("call_seq_1", "set_volume", {"level": 30})
+    tc_bat = _make_tool_call("call_seq_2", "get_battery_status", {})
+    msg_r1 = mock.MagicMock(content=None, tool_calls=[tc_vol])
+    msg_r2 = mock.MagicMock(content=None, tool_calls=[tc_bat])
+    msg_r3 = mock.MagicMock(
+        content="Volume set to 30 percent and battery is at 80 percent and charging.",
+        tool_calls=None,
+    )
+
+    mock_vol = mock.MagicMock(return_value={"status": "success", "message": "Volume set to 30%"})
+    mock_bat = mock.MagicMock(return_value={"status": "success", "message": "Battery is at 80% and charging."})
+    persisted_chat = []
+
+    with (
+        mock.patch.dict(
+            llm.TOOL_REGISTRY,
+            {"set_volume": mock_vol, "get_battery_status": mock_bat},
+        ),
+        mock.patch.object(
+            llm.memory_db,
+            "add_chat_message",
+            side_effect=lambda role, content: persisted_chat.append({"role": role, "content": content}),
+        ),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_r1)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_r2)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_r3)]),
+            ],
+        ) as mock_create,
+    ):
+        res = llm.groq_brain.process_message("Set volume to 30% and check battery status", history=[])
+
+    assert mock_create.call_count == 3
+    for call in mock_create.call_args_list:
+        assert call.kwargs.get("tools") is llm.KAIRO_TOOLS
+        assert call.kwargs.get("tool_choice") == "auto"
+
+    mock_vol.assert_called_once_with(level=30)
+    mock_bat.assert_called_once_with()
+    assert res.tool_events == [
+        {"tool": "set_volume", "status": "success", "detail": "Volume set to 30%"},
+        {"tool": "get_battery_status", "status": "success", "detail": "Battery is at 80% and charging."},
+    ]
+    assert "30 percent" in res.text and "80 percent" in res.text
+    # Saved history must stay clean (only user + final assistant reply, no intermediate tool messages)
+    assert persisted_chat == [
+        {"role": "user", "content": "Set volume to 30% and check battery status"},
+        {"role": "assistant", "content": res.text},
+    ]
+
+    # 2. MAX_TOOL_ROUNDS cap terminates cleanly with a final summary-only call (no tools)
+    tc_cpu = _make_tool_call("call_cap_2", "get_cpu_status", {})
+    msg_cap_1 = mock.MagicMock(content=None, tool_calls=[tc_vol])
+    msg_cap_2 = mock.MagicMock(content=None, tool_calls=[tc_cpu])
+    msg_cap_3 = mock.MagicMock(content=None, tool_calls=[tc_bat])
+    msg_summary = mock.MagicMock(
+        content="Volume is at 30 percent, CPU is at 20 percent, and battery is at 80 percent.",
+        tool_calls=None,
+    )
+    mock_cpu = mock.MagicMock(return_value={"status": "success", "message": "CPU is at 20 percent."})
+    mock_vol.reset_mock()
+    mock_bat.reset_mock()
+
+    with (
+        mock.patch.dict(
+            llm.TOOL_REGISTRY,
+            {"set_volume": mock_vol, "get_cpu_status": mock_cpu, "get_battery_status": mock_bat},
+        ),
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_cap_1)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_cap_2)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_cap_3)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_summary)]),
+            ],
+        ) as mock_create_cap,
+    ):
+        res_cap = llm.groq_brain.process_message("Set volume to 30%, check CPU and battery", history=[])
+
+    assert mock_create_cap.call_count == 4
+    for i in range(3):
+        assert mock_create_cap.call_args_list[i].kwargs.get("tools") is llm.KAIRO_TOOLS
+    assert "tools" not in mock_create_cap.call_args_list[3].kwargs
+    assert len(res_cap.tool_events) == 3
+    assert [e["tool"] for e in res_cap.tool_events] == [
+        "set_volume",
+        "get_cpu_status",
+        "get_battery_status",
+    ]
+    assert res_cap.text == msg_summary.content
+
+    # 3. MAX_TOOL_ROUNDS cap + final summary 400 error triggers honest post-tool fallback
+    import httpx
+    bad_req = llm.BadRequestError(
+        "Tool choice is none, but model called a tool",
+        response=httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")),
+        body={"error": {"code": "tool_use_failed"}},
+    )
+    mock_bat_fail = mock.MagicMock(return_value={"status": "error", "message": "Battery sensor unavailable"})
+    with (
+        mock.patch.dict(
+            llm.TOOL_REGISTRY,
+            {"set_volume": mock_vol, "get_cpu_status": mock_cpu, "get_battery_status": mock_bat_fail},
+        ),
+        mock.patch.object(llm.memory_db, "add_chat_message"),
+        mock.patch.object(
+            llm.groq_brain.client.chat.completions,
+            "create",
+            side_effect=[
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_cap_1)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_cap_2)]),
+                mock.MagicMock(choices=[mock.MagicMock(message=msg_cap_3)]),
+                bad_req,
+            ],
+        ) as mock_create_err,
+    ):
+        res_err = llm.groq_brain.process_message("Set volume to 30%, check CPU and battery", history=[])
+
+    assert mock_create_err.call_count == 4
+    assert "2 of 3" in res_err.text
+    assert "Battery sensor unavailable" in res_err.text
+
+    print("  [OK] Sequential multi-round loop, MAX_TOOL_ROUNDS=3 cap, clean history, and honest fallback verified.")
+
+
 if __name__ == "__main__":
     print("==================================================")
     print("  KAIRO Live Web Search Verification Suite")
@@ -498,8 +642,9 @@ if __name__ == "__main__":
         test_llm_web_search_schema_prompt_and_isolation()
         test_router_anti_collision_hud_and_async_dispatch()
         test_post_tool_fallback_and_dynamic_date()
+        test_sequential_multi_round_tool_loop()
         print("\n==================================================")
-        print("  ALL 5 WEB SEARCH, LLM FALLBACK & DATE TESTS PASSED [OK]")
+        print("  ALL 6 WEB SEARCH, LLM FALLBACK & MULTI-ROUND TESTS PASSED [OK]")
         print("==================================================")
     finally:
         main.tts_worker.shutdown()

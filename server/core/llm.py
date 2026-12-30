@@ -253,6 +253,7 @@ KAIRO_TOOLS = [
 _VISION_EMPTY_ERROR = "I could not read the screen clearly. Please try again."
 _VISION_API_ERROR = "I encountered an error analyzing the screen right now."
 _VISION_FAILURE_MESSAGES = {_VISION_EMPTY_ERROR, _VISION_API_ERROR}
+MAX_TOOL_ROUNDS = 3
 
 
 def _sanitize_spoken_text(text: str) -> str:
@@ -445,13 +446,17 @@ def _should_inject_document_context(prompt: str, file_context: Optional[Dict[str
         for kw in ["summarize", "summary", "analyze", "explain", "batao", "samjhao", "padho", "extract"]
     )
 
-    if is_pure_os_action and not has_read_intent:
+    has_doc_term = any(
+        re.search(r"\bfile(?!\s+explorer\b)" if term == "file" else r"\b" + re.escape(term) + r"\b", prompt_lower)
+        for term in DOC_INQUIRY_TERMS
+    )
+
+    if is_pure_os_action and not has_read_intent and not has_doc_term:
         return False
 
     # Check for document keywords using word boundaries
-    for term in DOC_INQUIRY_TERMS:
-        if re.search(r"\b" + re.escape(term) + r"\b", prompt_lower):
-            return True
+    if has_doc_term:
+        return True
 
     # Check if the filename or stem appears as a distinct word
     filename = file_context.get("filename", "")
@@ -558,52 +563,74 @@ class GroqBrain:
         messages.append({"role": "user", "content": prompt})
 
         tool_events: List[Dict[str, Any]] = []
+        final_text: Optional[str] = None
+        completed_rounds = 0
 
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=KAIRO_TOOLS,
-                tool_choice="auto",
-                temperature=0.1,
-                max_tokens=500,
-            )
-        except BadRequestError as e:
-            logger.warning(f"Groq tool validation error: {e}. Retrying with anti-hallucination guard...")
+        for round_idx in range(MAX_TOOL_ROUNDS):
             try:
-                fallback_messages = list(messages)
-                fallback_messages.append({
-                    "role": "system",
-                    "content": (
-                        "CRITICAL NOTICE: A tool execution error occurred while processing the user's request. "
-                        "The requested action WAS NOT performed. You must NOT claim or imply that any reminder, "
-                        "volume change, screenshot, application launch, or system action was completed. "
-                        "State in one brief sentence that the action could not be completed and ask the user to repeat the command."
-                    ),
-                })
                 response = self.client.chat.completions.create(
                     model=self.model,
-                    messages=fallback_messages,
+                    messages=messages,
+                    tools=KAIRO_TOOLS,
+                    tool_choice="auto",
                     temperature=0.1,
-                    max_tokens=200,
+                    max_tokens=500,
                 )
-            except Exception as retry_err:
-                logger.error(f"Groq fallback completion failed: {retry_err}")
+            except BadRequestError as e:
+                if tool_events:
+                    # Earlier rounds already executed real tools; report honestly instead of claiming nothing ran.
+                    logger.warning(f"Groq tool validation error on round {round_idx + 1}: {e}.")
+                    final_text = _build_post_tool_fallback(tool_events)
+                    break
+
+                logger.warning(f"Groq tool validation error: {e}. Retrying with anti-hallucination guard...")
+                try:
+                    fallback_messages = list(messages)
+                    fallback_messages.append({
+                        "role": "system",
+                        "content": (
+                            "CRITICAL NOTICE: A tool execution error occurred while processing the user's request. "
+                            "The requested action WAS NOT performed. You must NOT claim or imply that any reminder, "
+                            "volume change, screenshot, application launch, or system action was completed. "
+                            "State in one brief sentence that the action could not be completed and ask the user to repeat the command."
+                        ),
+                    })
+                    retry_response = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=fallback_messages,
+                        temperature=0.1,
+                        max_tokens=200,
+                    )
+                    final_text = retry_response.choices[0].message.content or "Acknowledged."
+                    break
+                except Exception as retry_err:
+                    logger.error(f"Groq fallback completion failed: {retry_err}")
+                    return LLMResult(
+                        text="I encountered a technical error processing that command. Please repeat your request.",
+                        tool_events=[],
+                    )
+            except Exception as e:
+                if tool_events:
+                    logger.error(f"Groq API error on round {round_idx + 1}: {e}")
+                    final_text = _build_post_tool_fallback(tool_events)
+                    break
+                logger.error(f"Groq API error on initial completion: {e}")
                 return LLMResult(
-                    text="I encountered a technical error processing that command. Please repeat your request.",
+                    text="Unable to connect to the AI service. Please verify your connection.",
                     tool_events=[],
                 )
-        except Exception as e:
-            logger.error(f"Groq API error on initial completion: {e}")
-            return LLMResult(
-                text="Unable to connect to the AI service. Please verify your connection.",
-                tool_events=[],
-            )
 
-        response_message = response.choices[0].message
+            response_message = response.choices[0].message
 
-        # Check for tool calls
-        if response_message.tool_calls:
+            if not response_message.tool_calls:
+                raw_content = (response_message.content or "").strip()
+                if tool_events:
+                    final_text = raw_content or _build_post_tool_fallback(tool_events)
+                else:
+                    final_text = raw_content or "Acknowledged."
+                break
+
+            completed_rounds += 1
             messages.append(response_message)
 
             for tool_call in response_message.tool_calls:
@@ -649,20 +676,21 @@ class GroqBrain:
                     "content": json.dumps(tool_output),
                 })
 
-            # Get final conversational response
+        # If all MAX_TOOL_ROUNDS rounds still ended in tool calls, perform one summary-only completion.
+        if final_text is None and completed_rounds >= MAX_TOOL_ROUNDS:
             try:
-                second_response = self.client.chat.completions.create(
+                summary_response = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
                     temperature=0.1,
                     max_tokens=300,
                 )
-                final_text = (second_response.choices[0].message.content or "").strip() or _build_post_tool_fallback(tool_events)
+                final_text = (summary_response.choices[0].message.content or "").strip() or _build_post_tool_fallback(tool_events)
             except Exception as e:
                 logger.error(f"Error getting post-tool completion: {e}")
                 final_text = _build_post_tool_fallback(tool_events)
-        else:
-            final_text = response_message.content or "Acknowledged."
+        elif final_text is None:
+            final_text = _build_post_tool_fallback(tool_events)
 
         if any(event.get("tool") == "web_search" for event in tool_events):
             clean_final = (

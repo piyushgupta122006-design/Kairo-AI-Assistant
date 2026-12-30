@@ -101,6 +101,104 @@ DIRECT_TOOL_REGISTRY: Dict[str, Any] = {
 }
 
 
+_LEADING_WAKE_PREFIX_RE = re.compile(r"^(?:hey\s+)?kairo[,:\s]+")
+_LEADING_FILLER_CONJ_RE = re.compile(r"^(?:and|aur|also)\s+")
+_CLAUSE_CONJUNCTION_RE = re.compile(
+    r"\b(?:and|aur|also|phir|then|plus|saath\s+mein|sath\s+mein|as\s+well\s+as)\b|[;,]"
+)
+
+_COMPOUND_APP_CANONICAL: Dict[str, str] = {
+    "vs code": "code",
+    "code": "code",
+    "calc": "calc",
+    "calculator": "calc",
+    "browser": "chrome",
+    "chrome": "chrome",
+    "file explorer": "explorer",
+    "explorer": "explorer",
+    "notepad": "notepad",
+    "terminal": "terminal",
+    "cmd": "cmd",
+}
+_COMPOUND_APP_NAME_RE = re.compile(
+    r"\b(vs\s*code|file\s*explorer|chrome|browser|code|notepad|calculator|calc|explorer|terminal|cmd)\b"
+)
+
+_COMPOUND_INTENT_PATTERNS: List[tuple[str, re.Pattern[str]]] = [
+    (
+        "telemetry",
+        re.compile(
+            r"\b(?:cpu|ram|memory|battery(?:\s+(?:status|percentage|percent|level|life|check|kitni|kya))?"
+            r"|(?:laptop\s+)?charge|system\s*(?:status|stats|state|set\s*us|health|metrics|report))\b"
+        ),
+    ),
+    (
+        "vision",
+        re.compile(
+            r"\b(?:"
+            r"what(?:'s|s|\s+is|\s+are|\s+(?:do|can)\s+you\s+see)\s+(?:[\w']+\s+){0,3}(?:on|in)\s+(?:the\s+|my\s+|this\s+)?screen"
+            r"|(?:read|analyze|analyse|inspect|scan|describe|summarize|summarise|explain|debug|look\s+at)\s+(?:[\w']+\s+){0,5}(?:the\s+|my\s+|this\s+)?screen"
+            r"|(?:check|show(?:\s+me)?|tell\s+me)\s+(?!(?:(?:the|my|this|current)\s+)?(?:cpu|ram|memory|battery|(?:laptop\s+)?charge|system\s*(?:status|stats|state|set\s*us|health|metrics|report))\b)(?:[\w']+\s+){0,5}(?:the\s+|my\s+|this\s+)?screen"
+            r"|screen\s+(?:par|pe|me|mein)\s+(?:kya|kaun|kon|kuch|error|likha)"
+            r"|screen\s+(?:dekh\w*|padh\w*|check\s*karo|analyze\s*karo|analyse\s*karo|inspect\s*karo|samjhao|batao)"
+            r")\b"
+            r"(?!\s+(?:brightness|resolution|time|timeout|size|refresh|recording|settings?|lock|vision|analysis|capture|sharing|recorder|reader|saver))"
+        ),
+    ),
+    ("lock", re.compile(r"\b(?:lock\s*(?:the\s+|my\s+)?(?:screen|pc|workstation)|screen\s*lock)\b")),
+    ("screenshot", re.compile(r"\b(?:screenshot|capture\s*(?:the\s+)?screen)\b")),
+    ("mute", re.compile(r"\b(?:unmute|mute|mu\s*to\s*volume|awaaz\s*(?:band|chalu))\b")),
+    (
+        "volume",
+        re.compile(
+            r"\b(?:set\s*(?:the\s+|system\s+|master\s+|sound\s+)?volume(?:\s*(?:to\s*)?\d+(?!\w)%?)?"
+            r"|volume\s*(?:to\s*)?\d+(?!\w)%?"
+            r"|\d+%?\s*volume\b"
+            r"|volume\s+(?:up|down|badhao|kam|kar\s*(?:o|do))\b)"
+        ),
+    ),
+    (
+        "app_launch",
+        re.compile(
+            r"\b(?:(?:open|launch|start|run)\s+(?:chrome|browser|vs\s*code|code|notepad|calc|calculator|explorer|file\s*explorer|terminal|cmd)"
+            r"|(?:chrome|browser|vs\s*code|code|notepad|calc|calculator|explorer|file\s*explorer|terminal|cmd)\s+(?:kholo|chalu\s*karo|open\s*karo))\b"
+        ),
+    ),
+    ("toast", re.compile(r"\b(?:test\s+(?:a\s+)?notification|send\s+(?:a\s+)?toast|test\s+toast|notification\s+(?:test|bhejo|dikhao))\b")),
+    ("reminder", re.compile(r"\b(?:remind(?:er|ers)?|alarm|timer|yad|yaad)\b")),
+    ("document", re.compile(r"\b(?:uploaded|document|pdf|docx|doc|file(?!\s+explorer\b)|(?<!system\s)report|attached)\b")),
+    ("search", re.compile(r"\b(?:web\s+search|search\b(?!\s+(?:on\s+)?(?:my\s+)?screen\b)|look\s+up|google\b(?!\s+chrome\b))\b")),
+]
+
+
+def _is_compound_intent(clean: str) -> bool:
+    """Return True when a prompt joins 2+ distinct actionable domains or 2+ apps with a conjunction."""
+    normalized = _LEADING_WAKE_PREFIX_RE.sub("", clean).strip()
+    normalized = _LEADING_FILLER_CONJ_RE.sub("", normalized).strip()
+    if not _CLAUSE_CONJUNCTION_RE.search(normalized):
+        return False
+
+    matched_domains = 0
+    matched_app_launch = False
+    for name, pattern in _COMPOUND_INTENT_PATTERNS:
+        if pattern.search(normalized):
+            matched_domains += 1
+            if name == "app_launch":
+                matched_app_launch = True
+            if matched_domains >= 2:
+                return True
+
+    if matched_app_launch:
+        apps = {
+            _COMPOUND_APP_CANONICAL[re.sub(r"\s+", " ", m.group(1))]
+            for m in _COMPOUND_APP_NAME_RE.finditer(normalized)
+        }
+        if len(apps) >= 2:
+            return True
+
+    return False
+
+
 def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     """
     Fast deterministic intent router for imperative OS actions (English & Hinglish).
@@ -134,8 +232,35 @@ def parse_imperative_os_command(text: str) -> Optional[Dict[str, Any]]:
     ):
         return None
 
+    # Compound Multi-Intent Guard: defer prompts pairing 2+ distinct domains or 2+ apps to GroqBrain
+    if _is_compound_intent(clean):
+        return None
+
     # 2. Granular & Full System Telemetry (evaluated before Vision so "check CPU on my screen" stays local)
     if not re.search(r"\bexplain\b", clean):
+        # Multi-metric telemetry (e.g. "check CPU and RAM", "CPU aur RAM check karo", "check CPU and battery")
+        # routes directly to full system_status snapshot with zero LLM latency.
+        metric_count = sum(
+            bool(re.search(pat, clean))
+            for pat in (
+                r"\bcpu\b",
+                r"\b(?:ram|memory)\b",
+                r"\b(?:battery|(?:laptop\s+)?charge)\b",
+            )
+        )
+        if (
+            metric_count >= 2
+            and re.search(
+                r"\b(?:check|show|tell|get|status|stats|metrics|usage|utilization|percent|percentage|level|load|available|left|report|health|kitn[ai]|batao|dikhao)\b",
+                clean,
+            )
+            and not re.search(
+                r"\b(?:work|works|working|made|invented|type|types|history|difference|compare|comparison|vs|versus|better|faster)\b",
+                clean,
+            )
+        ):
+            return {"tool": "system_status", "args": {}}
+
         # CPU specific telemetry
         if re.search(
             r"\b(?:cpu\s*(?:usage|utilization|status|percentage|percent|load)|(?:kitna\s+)?cpu\s*usage|(?:check|show(?:\s+me)?|tell\s+me|get)\s+(?:the\s+|my\s+)?cpu)\b",
