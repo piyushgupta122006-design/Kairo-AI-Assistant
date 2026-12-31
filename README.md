@@ -1,19 +1,30 @@
 # Kairo Desktop Assistant
 
-Local-first Windows voice and text AI assistant built with FastAPI, WebSockets, Groq dual-model inference, native SAPI5 speech synthesis, and a React/Vite/Tailwind Neural Hub Hybrid UI.
+Hybrid Windows voice and text AI desktop assistant pairing **local OS automation, audio DSP, and SQLite persistence** with **Groq cloud inference**, native SAPI5 speech synthesis, and a zero-blur React/Vite/Tailwind Neural Hub UI.
 
-Current shipped state: **Phase 8 complete (`79afd19`)**.
+Release: **`v1.0.0`**
+
+<!-- UI Screenshot Placeholder:
+![Kairo Neural Hub UI](docs/assets/neural-hub.png)
+Replace this comment with a captured screenshot once committed to docs/assets/neural-hub.png.
+-->
+
+## Architecture Note: Hybrid Local + Cloud
+
+Kairo runs its desktop shell, microphone capture/VAD, Windows OS controls, file extraction, reminders, notifications, SQLite history (`kairo.db`), and SAPI5 TTS **locally on your Windows machine**. Speech-to-text (`whisper-large-v3-turbo`), reasoning/tool-calling (`openai/gpt-oss-120b`), and stateless screen vision (`qwen/qwen3.8-27b`) are sent to the **Groq cloud API** using your own `GROQ_API_KEY`. Screen captures for vision are kept strictly in memory as ephemeral JPEG base64 and are never written to disk or stored in chat history.
 
 ## Capabilities
 
-- **Neural Hub Hybrid UI:** Zero-blur obsidian desktop hub (`TopTelemetryBar`, `NavRail`, `NeuralHubStage`, `ToolsPanel`, `ActivityPanel`, `TranscriptDock`, and `VoiceOrb`), live `GET /api/metrics` polling, real-time WebSocket state streaming (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`), `Ctrl+Space` push-to-talk, modality mirroring (voice replies spoken; text replies stay text-only), and instant `stop`/`chup`/`cancel` dismissal.
-- **Audio DSP, VAD & barge-in:** `sounddevice` + `wave` capture with FFT vocal-band VAD, adaptive ambient noise floor, bounded TTS-onset barge-in, lexical echo cancellation, and Unicode-safe Whisper junk filtering.
-- **Dual-model Groq brain:** Primary reasoning & tool-calling via `openai/gpt-oss-120b` (13 JSON tools, anti-hallucination retry on tool validation errors) paired with stateless screen vision via `qwen/qwen3.8-27b` (plain-text history isolation).
-- **Windows OS automation:** Master volume/mute (`pycaw`), workstation lock (`LockWorkStation`), saved screenshots, and whitelisted app launching (`notepad`, `calc`, `chrome`, `code`, `explorer`, `terminal`, `cmd`) with English/Hinglish fast-path routing.
-- **In-memory screen vision:** Zero-disk-I/O screen capture (`mss` with `ImageGrab` fallback) downscaled and sent as ephemeral JPEG base64 for 1-hop visual Q&A.
-- **Live web search:** Zero-key DuckDuckGo metasearch via `ddgs` with sanitized, concise spoken summaries and search-verb router anti-collision.
-- **Universal file reader:** Drag-and-drop `.pdf`, `.docx`, and text/code uploads (8,000-character cap) with selective context injection.
-- **Reminders, toasts & system health:** Persistent SQLite reminders scheduled via `APScheduler`, rate-limited native Windows toast notifications (`winotify` + PowerShell fallback), and `psutil` CPU/RAM/battery telemetry with proactive background alerts.
+- **Neural Hub Hybrid UI:** Zero-blur obsidian desktop hub (`TopTelemetryBar`, `NavRail`, `NeuralHubStage`, `ToolsPanel`, `ActivityPanel`, `TranscriptDock`, `ChatFeed`, `FileDropzone`, and `VoiceOrb`) with `#060B14` anti-white-flash pre-paint, integrated-GPU-safe CSS/SVG rendering (no WebGL or blur filters), live `GET /api/metrics` polling, `Ctrl+Space` push-to-talk, modality mirroring (voice replies spoken; text replies stay text-only), and instant `stop`/`chup`/`cancel` dismissal.
+- **Neural Brain Core & Zero-Lag Lighting:** Custom multi-layer inline SVG Neural Brain Core synced to all 4 states (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`), `ResizeObserver` pixel-locked dual-fiber SVG traces with luminous cyan/violet `IDLE` baseline (`280ms` return transition), per-module pulse engine, compact status-badge module cards, responsive `<1024px` `TopTelemetryBar`, collapsible overlay `TranscriptDock` with auto-expand on card prefill, and `ChatFeed` singular/plural tool counts with `×N` grouped badges.
+- **Audio DSP, VAD & Auto-Barge-In Toggle:** `sounddevice` + `wave` capture with FFT vocal-band VAD, adaptive ambient noise floor, bounded TTS-onset barge-in, lexical echo cancellation, Unicode-safe Whisper junk filtering, and a runtime **`Auto-Barge-In: ON/OFF`** pill in `TopTelemetryBar` (`SET_BARGE_IN` / `BARGE_IN_STATUS` WebSocket sync with `localStorage` persistence; manual `STOP_SPEAKING` always remains active).
+- **Dual-Model Groq Brain & Multi-Tool Loop:** Primary reasoning & tool-calling via `openai/gpt-oss-120b` (13 JSON tools, anti-hallucination retry on tool validation errors, honest post-tool error fallback, and bounded sequential multi-tool execution with `MAX_TOOL_ROUNDS = 3`) paired with stateless screen vision via `qwen/qwen3.8-27b` (plain-text history isolation).
+- **Compound Multi-Intent Guard:** Deterministic `_is_compound_intent()` guard in the fast-path router routes multi-domain or multi-app conjunction prompts to the primary LLM for sequential tool chaining, while routing multi-metric telemetry queries straight to `system_status`.
+- **Windows OS Automation:** Master volume/mute (`pycaw`), workstation lock (`LockWorkStation`), saved screenshots, and whitelisted app launching (`notepad`, `calc`, `chrome`, `code`, `explorer`, `terminal`, `cmd`) with English/Hinglish fast-path routing.
+- **In-Memory Screen Vision:** Zero-disk-I/O screen capture (`mss` with `ImageGrab` fallback) downscaled and sent as ephemeral JPEG base64 for 1-hop visual Q&A.
+- **Live Web Search:** Zero-key DuckDuckGo metasearch via `ddgs` with sanitized, concise spoken summaries and search-verb router anti-collision.
+- **Universal File Reader:** Drag-and-drop `.pdf`, `.docx`, and text/code uploads (8,000-character cap) with selective context injection (including compound OS + document prompts).
+- **Reminders, Toasts & System Health:** Persistent SQLite reminders scheduled via `APScheduler`, rate-limited native Windows toast notifications (`winotify` + PowerShell fallback), and `psutil` CPU/RAM/battery telemetry with proactive background alerts.
 
 ## Tech Stack
 
@@ -24,7 +35,9 @@ Current shipped state: **Phase 8 complete (`79afd19`)**.
 ## Folder Structure
 
 ```text
-Kairo-AI-Assistent/
+Kairo-AI-Assistant/
+├── .env.example                # Safe environment template (copy to .env)
+├── LICENSE                     # MIT License
 ├── start_kairo.bat             # One-click launcher for backend (8000) & frontend (5173)
 ├── server/
 │   ├── main.py                 # FastAPI server, REST (/health, /api/metrics, /api/upload, /api/context) & WS /ws, fast-path router
@@ -37,10 +50,11 @@ Kairo-AI-Assistent/
 │   ├── test_*.py               # Automated verification scripts
 │   └── verify_server.py        # Legacy Phase 1 WebSocket smoke script
 ├── client/
+│   ├── index.html              # Inline #060B14 anti-white-flash pre-paint
 │   ├── package.json
 │   ├── vite.config.ts          # Dev server (:5173) with /api & /ws proxies to :8000
 │   └── src/
-│       ├── App.tsx             # Neural Hub shell & global Ctrl+Space handler
+│       ├── App.tsx             # Neural Hub shell, module pulse engine & Ctrl+Space handler
 │       ├── hooks/              # useAssistantSocket, useSystemMetrics, useDocumentContext
 │       ├── types/              # assistant.ts WebSocket & state contracts
 │       └── components/         # TopTelemetryBar, NavRail, NeuralHubStage, VoiceOrb,
@@ -57,14 +71,20 @@ Kairo-AI-Assistent/
 ## Prerequisites
 
 - **OS:** Windows 10/11 (required for SAPI5 `SpVoice`, `pycaw`, `winotify`, and `LockWorkStation`).
-- **Python:** 3.10+ on `PATH` (host verified on Python 3.14; uses `sounddevice` instead of `PyAudio`).
+- **Python:** 3.10+ on `PATH` (host verified on Python 3.14; uses `sounddevice` instead of `PyAudio` since pre-built `PyAudio` wheels are unavailable for Python 3.14 on PyPI).
 - **Node.js & npm:** Recent LTS on `PATH`.
 - **Groq API key:** With access to `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, and `whisper-large-v3-turbo`.
-- **Audio hardware:** Working microphone and speakers (headphones recommended for optimal barge-in behavior).
+- **Audio hardware:** Working microphone and speakers (headphones recommended when `Auto-Barge-In` is ON).
 
 ## Environment Configuration
 
-Create a `.env` file at the project root (or in `server/.env`). Do not commit `.env` (already gitignored). All variable names and defaults defined in `server/config.py`:
+Copy the provided template to `.env` in the repository root and fill in your `GROQ_API_KEY`:
+
+```powershell
+copy .env.example .env
+```
+
+Do not commit `.env` (already gitignored). All variable names and defaults defined in `server/config.py`:
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
@@ -87,9 +107,12 @@ Create a `.env` file at the project root (or in `server/.env`). Do not commit `.
 
 ## Installation
 
-From the repository root:
+Clone the repository and install backend and frontend dependencies:
 
 ```powershell
+git clone https://github.com/<your-username>/Kairo-AI-Assistant.git
+cd Kairo-AI-Assistant
+copy .env.example .env
 pip install -r server/requirements.txt
 npm --prefix client install
 ```
@@ -124,7 +147,7 @@ cd client
 npm run dev
 ```
 
-Verify the backend is up at `http://localhost:8000/health`. Press **`Ctrl+Space`** in the HUD (or click the mic / orb) to toggle voice listening.
+Verify the backend is up at `http://localhost:8000/health`. Press **`Ctrl+Space`** in the Neural Hub (or click the Brain Core / mic button) to toggle voice listening.
 
 ## Verification & Tests
 
@@ -167,3 +190,7 @@ npm --prefix client run build
 - [docs/RULES.md](docs/RULES.md) — Engineering rules & model guardrails
 - [docs/PRD.md](docs/PRD.md) — Planning reference
 - [docs/DESIGN.md](docs/DESIGN.md) — Design reference
+
+## License
+
+This project is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Piyush Gupta.

@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -174,7 +175,7 @@ def main():
     print("\nStarting Kairo FastAPI server for WebSocket E2E verification...")
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"],
-        cwd=r"c:\Users\PIYUSH\Downloads\Kairo-AI-Assistent\server",
+        cwd=str(Path(__file__).resolve().parent),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
