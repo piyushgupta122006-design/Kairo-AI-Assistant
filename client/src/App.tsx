@@ -71,6 +71,7 @@ export const App: React.FC = () => {
   const {
     connectionStatus,
     assistantState,
+    autoBargeIn,
     transcripts,
     toolExecutions,
     reminderAlerts,
@@ -79,6 +80,7 @@ export const App: React.FC = () => {
     sendTextCommand,
     stopSpeaking,
     sendDirectTool,
+    setAutoBargeIn,
     dismissAlert,
     clearTranscripts,
   } = useAssistantSocket();
@@ -94,7 +96,9 @@ export const App: React.FC = () => {
   } = useDocumentContext();
 
   const [activeView, setActiveView] = useState<NavView>('hub');
-  const [isDockOpen, setIsDockOpen] = useState(true);
+  const [isDockOpen, setIsDockOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [inputCommand, setInputCommand] = useState('');
   const [alertHistory, setAlertHistory] = useState<ReminderHistoryItem[]>([]);
   const [modulePulses, setModulePulses] = useState<ModulePulseMap>({});
@@ -260,10 +264,12 @@ export const App: React.FC = () => {
       <TopTelemetryBar
         connectionStatus={connectionStatus}
         assistantState={assistantState}
+        autoBargeIn={autoBargeIn}
+        onToggleAutoBargeIn={() => setAutoBargeIn(!autoBargeIn)}
         metrics={metrics}
       />
 
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
         <NavRail
           activeView={activeView}
           onSelectView={setActiveView}

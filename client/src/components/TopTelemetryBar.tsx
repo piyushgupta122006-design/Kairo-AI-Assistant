@@ -1,10 +1,12 @@
 import React from 'react';
 import { AssistantState, ConnectionStatus, SystemMetrics } from '../types/assistant';
-import { Battery, BatteryCharging, Cpu, HardDrive, Layers, Plug } from 'lucide-react';
+import { Battery, BatteryCharging, Cpu, HardDrive, Layers, Mic, MicOff, Plug } from 'lucide-react';
 
 interface TopTelemetryBarProps {
   connectionStatus: ConnectionStatus;
   assistantState: AssistantState;
+  autoBargeIn: boolean;
+  onToggleAutoBargeIn: () => void;
   metrics: SystemMetrics | null;
 }
 
@@ -62,6 +64,8 @@ const getStateBadge = (state: AssistantState) => {
 export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   connectionStatus,
   assistantState,
+  autoBargeIn,
+  onToggleAutoBargeIn,
   metrics,
 }) => {
   const ws = getWsBadge(connectionStatus);
@@ -100,9 +104,9 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
       : 'Continuous AC power (no battery detected)';
 
   return (
-    <header className="h-12 2xl:h-[52px] shrink-0 border-b border-surface-border bg-[#070D19] px-4 flex items-center justify-between gap-3 z-20">
+    <header className="h-12 2xl:h-[52px] shrink-0 border-b border-surface-border bg-[#070D19] px-2.5 lg:px-4 flex items-center justify-between gap-2 lg:gap-3 z-20">
       {/* Brand */}
-      <div className="flex items-center space-x-2.5 min-w-0 shrink-0">
+      <div className="flex items-center space-x-2 min-w-0 shrink-0">
         <span className="relative flex h-6 w-6 items-center justify-center rounded-md border border-neural-cyan/40 bg-cyan-500/10 shrink-0">
           <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" aria-hidden="true">
             <circle cx="12" cy="12" r="3" fill="#22D3EE" />
@@ -110,25 +114,38 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           </svg>
         </span>
         <span className="font-mono text-xs 2xl:text-sm font-bold tracking-[0.14em] text-hud-primary whitespace-nowrap">
-          KAIRO <span className="text-neural-cyan">•</span>{' '}
-          <span className="text-hud-muted font-medium">NEURAL HUB</span>
+          KAIRO
+          <span className="hidden lg:inline">
+            {' '}
+            <span className="text-neural-cyan">•</span>{' '}
+            <span className="text-hud-muted font-medium">NEURAL HUB</span>
+          </span>
         </span>
       </div>
 
       {/* Live Telemetry Strip */}
-      <div className="flex items-center gap-2 font-mono text-[11px] min-w-0">
+      <div className="flex items-center gap-1.5 lg:gap-2 font-mono text-[11px] min-w-0">
         {/* WS Status */}
         <div
-          className="flex items-center space-x-1.5 px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
+          className="flex items-center space-x-1.5 px-2 xl:px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
           title={`WebSocket status: ${connectionStatus}`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${ws.dotClass}`} />
-          <span className={`font-semibold tracking-wider ${ws.textClass}`}>{ws.label}</span>
+          <span className={`font-semibold tracking-wider ${ws.textClass}`}>
+            {connectionStatus === 'CONNECTING' ? (
+              <>
+                <span className="lg:hidden">SYNC</span>
+                <span className="hidden lg:inline">{ws.label}</span>
+              </>
+            ) : (
+              ws.label
+            )}
+          </span>
         </div>
 
         {/* CPU */}
         <div
-          className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
+          className="hidden md:flex items-center space-x-1.5 px-2 xl:px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
           title="Live host CPU utilization"
         >
           <Cpu className="w-3.5 h-3.5 text-neural-cyan shrink-0" />
@@ -138,7 +155,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
         {/* RAM */}
         <div
-          className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
+          className="hidden md:flex items-center space-x-1.5 px-2 xl:px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
           title={ramTooltip}
         >
           <HardDrive className="w-3.5 h-3.5 text-neural-violet shrink-0" />
@@ -148,7 +165,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
         {/* Battery */}
         <div
-          className="hidden md:flex items-center space-x-1.5 px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
+          className="hidden lg:flex items-center space-x-1.5 px-2 xl:px-2.5 py-1 rounded-md border border-surface-border bg-[#0B1220] whitespace-nowrap shrink-0"
           title={batteryTooltip}
         >
           {metrics?.status === 'success' && !hasBattery ? (
@@ -164,16 +181,46 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
         {/* Dual-Model Pill */}
         <div
-          className="hidden lg:flex items-center space-x-1.5 px-2.5 py-1 rounded-md border border-neural-violet/35 bg-violet-500/10 text-violet-200 whitespace-nowrap shrink-0"
+          className="hidden xl:flex items-center space-x-1.5 px-2.5 py-1 rounded-md border border-neural-violet/35 bg-violet-500/10 text-violet-200 whitespace-nowrap shrink-0"
           title="Primary: openai/gpt-oss-120b | Vision: qwen/qwen3.8-27b"
         >
           <Layers className="w-3.5 h-3.5 text-neural-violet shrink-0" />
           <span className="font-semibold">gpt-oss + qwen3.8</span>
         </div>
 
+        {/* Auto-Barge-In Toggle */}
+        <button
+          type="button"
+          onClick={onToggleAutoBargeIn}
+          aria-pressed={autoBargeIn}
+          aria-label={`Auto-Barge-In: ${autoBargeIn ? 'ON' : 'OFF'}`}
+          title={
+            autoBargeIn
+              ? 'Auto-Barge-In ON: mic voice automatically interrupts speech. Click to disable for speakers (Ctrl+Space / Stop always works).'
+              : 'Auto-Barge-In OFF: prevents speaker self-interruption. Manual Ctrl+Space / Stop still interrupts immediately.'
+          }
+          className={`flex items-center space-x-1.5 px-2 xl:px-2.5 py-1 rounded-md border whitespace-nowrap shrink-0 transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-neural-cyan ${
+            autoBargeIn
+              ? 'border-neural-cyan/40 bg-cyan-500/10 text-neural-cyan hover:bg-cyan-500/20'
+              : 'border-accent-thinking/45 bg-amber-500/10 text-accent-thinking hover:bg-amber-500/20'
+          }`}
+        >
+          {autoBargeIn ? (
+            <Mic className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <MicOff className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="hidden sm:inline font-semibold">
+            Barge-In: {autoBargeIn ? 'ON' : 'OFF'}
+          </span>
+          <span className="sm:hidden font-semibold">
+            BI: {autoBargeIn ? 'ON' : 'OFF'}
+          </span>
+        </button>
+
         {/* Assistant State Pill */}
         <div
-          className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-md border whitespace-nowrap shrink-0 transition-colors duration-200 ${stateBadge.pill}`}
+          className={`flex items-center space-x-1.5 px-2 xl:px-2.5 py-1 rounded-md border whitespace-nowrap shrink-0 transition-colors duration-200 ${stateBadge.pill}`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${stateBadge.dot}`} />
           <span className="font-bold tracking-wider">{assistantState}</span>

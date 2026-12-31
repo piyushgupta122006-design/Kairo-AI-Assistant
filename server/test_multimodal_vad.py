@@ -940,6 +940,80 @@ def test_native_windows_toast_notification():
     print("  [OK] Production-grade Windows Native Toast Notification Bridge verified operational.")
 
 
+def test_auto_barge_in_toggle():
+    print("\n--- [TEST 9/9] Auto-Barge-In Runtime Toggle (Mocked, Zero Hardware/Network) ---")
+    import unittest.mock as mock
+
+    clock = [500.0]
+
+    with mock.patch("server.core.stt.time.monotonic", side_effect=lambda: clock[0]), mock.patch(
+        "sounddevice.InputStream"
+    ) as mock_stream_cls:
+        mock_stream = mock.MagicMock()
+        mock_stream_cls.return_value = mock_stream
+
+        rec = STTRecorder()
+        assert rec.auto_barge_in_enabled is True, "Auto-barge-in must default to True"
+
+        # 1. Enabled: start_barge_in_monitor opens stream and 5 post-grace loud frames trigger LISTENING
+        rec.start_barge_in_monitor()
+        assert mock_stream_cls.call_count == 1
+        assert rec._mode == "BARGE_IN_MONITOR"
+        for i in range(5):
+            clock[0] = 502.0 + i * 0.032
+            rec._handle_barge_in(rms=1800.0, voice_ratio=0.85)
+        assert rec._mode == "LISTENING", "Loud post-grace speech must trigger LISTENING when enabled"
+        rec.stop_barge_in_monitor()
+
+        # 2. Disabled before TTS: start_barge_in_monitor must NOT open InputStream
+        mock_stream_cls.reset_mock()
+        mock_stream.reset_mock()
+        assert rec.set_auto_barge_in(False) is False
+        assert rec.auto_barge_in_enabled is False
+        rec._mode = "OFF"
+        rec.start_barge_in_monitor()
+        assert mock_stream_cls.call_count == 0, "Disabled auto-barge-in must not open InputStream"
+        assert rec._mode == "OFF"
+
+        # 3. Direct _handle_barge_in calls while disabled must NOT advance count or trigger LISTENING
+        with rec._lock:
+            rec._mode = "BARGE_IN_MONITOR"
+            rec._barge_in_start_time = clock[0] - 2.0
+            rec._barge_in_frame_count = 0
+        for i in range(10):
+            clock[0] += 0.032
+            rec._handle_barge_in(rms=3000.0, voice_ratio=0.95)
+        assert rec._mode == "BARGE_IN_MONITOR", "Disabled auto-barge-in must suppress _handle_barge_in"
+        assert rec._barge_in_frame_count == 0
+
+        # 4. Disabling mid-utterance detaches and closes ONLY the active monitor stream
+        assert rec.set_auto_barge_in(True) is True
+        rec._mode = "OFF"
+        monitor_stream = mock.MagicMock()
+        mock_stream_cls.return_value = monitor_stream
+        rec.start_barge_in_monitor()
+        assert rec._mode == "BARGE_IN_MONITOR"
+        assert rec._stream is monitor_stream
+
+        rec.set_auto_barge_in(False)
+        assert rec._mode == "OFF"
+        assert rec._stream is None
+        monitor_stream.stop.assert_called_once()
+        monitor_stream.close.assert_called_once()
+
+        # 5. Disabling while manual LISTENING is active must leave the manual stream untouched
+        manual_stream = mock.MagicMock()
+        rec._mode = "LISTENING"
+        rec._stream = manual_stream
+        rec.set_auto_barge_in(False)
+        assert rec._mode == "LISTENING", "Disabling auto-barge-in must not disturb manual LISTENING"
+        assert rec._stream is manual_stream
+        manual_stream.stop.assert_not_called()
+        manual_stream.close.assert_not_called()
+
+    print("  [OK] Auto-barge-in toggle suppression, stream detachment, and manual LISTENING safety verified.")
+
+
 if __name__ == "__main__":
     print("======================================================================")
     print("  KAIRO PRODUCTION DSP AUDIO PIPELINE & INTENT ROUTER VERIFICATION")
@@ -954,8 +1028,9 @@ if __name__ == "__main__":
         test_os_control_and_llm_rules()
         test_lexical_echo_cancellation_and_preroll_isolation()
         test_native_windows_toast_notification()
+        test_auto_barge_in_toggle()
         print("\n======================================================================")
-        print("  >>> ALL 8 PRODUCTION DSP, ROUTER & NOTIFICATION SUITES PASSED [OK] <<<")
+        print("  >>> ALL 9 PRODUCTION DSP, ROUTER & NOTIFICATION SUITES PASSED [OK] <<<")
         print("======================================================================")
     finally:
         tts_worker.shutdown()

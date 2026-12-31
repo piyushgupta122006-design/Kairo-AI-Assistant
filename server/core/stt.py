@@ -144,6 +144,7 @@ class STTRecorder:
         self._recording_start_time: float = 0.0
 
         # Dynamic Barge-In & Speaker Bleed Calibration state
+        self._auto_barge_in_enabled: bool = True
         self._barge_in_start_time: float = 0.0
         self._barge_in_frame_count: int = 0
         self._speaker_bleed_rms: float = 0.0
@@ -273,6 +274,8 @@ class STTRecorder:
 
     def _handle_barge_in(self, rms: float, voice_ratio: float) -> None:
         """Called with _lock held."""
+        if not self._auto_barge_in_enabled:
+            return
         now = time.monotonic()
         # Guard against triggering if within post-TTS acoustic lockout window
         if now < self._barge_in_drain_until:
@@ -391,6 +394,9 @@ class STTRecorder:
         import sounddevice as sd
 
         with self._lock:
+            if not self._auto_barge_in_enabled:
+                logger.debug("Auto-barge-in disabled; skipping barge-in monitor stream.")
+                return
             self._on_barge_in = on_barge_in
             self._on_auto_stop = on_auto_stop
             self._barge_in_start_time = time.monotonic()
@@ -475,15 +481,19 @@ class STTRecorder:
             return None
         return self._finalize_and_transcribe(frames)
 
+    def _close_stream_obj(self, stream: Any) -> None:
+        try:
+            stream.stop()
+            stream.close()
+        except Exception as e:
+            logger.warning(f"Error closing audio stream: {e}")
+
     def _close_stream(self) -> None:
-        if self._stream:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception as e:
-                logger.warning(f"Error closing audio stream: {e}")
-            finally:
-                self._stream = None
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+        if stream is not None:
+            self._close_stream_obj(stream)
 
     def _finalize_and_transcribe(self, frames: List[np.ndarray]) -> Optional[str]:
         if not frames:
@@ -542,6 +552,36 @@ class STTRecorder:
     def speech_detected(self) -> bool:
         with self._lock:
             return self._speech_detected
+
+    @property
+    def auto_barge_in_enabled(self) -> bool:
+        with self._lock:
+            return self._auto_barge_in_enabled
+
+    def set_auto_barge_in(self, enabled: bool) -> bool:
+        """Enable or disable automatic VAD barge-in during TTS playback.
+        Disabling mid-utterance detaches and closes any active BARGE_IN_MONITOR stream
+        without interrupting an active manual LISTENING recording.
+        """
+        new_val = bool(enabled)
+        stream_to_close = None
+        with self._lock:
+            self._auto_barge_in_enabled = new_val
+            if not new_val and self._mode == "BARGE_IN_MONITOR":
+                self._mode = "OFF"
+                self._barge_in_frame_count = 0
+                self._speaker_bleed_rms = 0.0
+                self._tts_onset_pending = False
+                self._tts_onset_time = None
+                stream_to_close = self._stream
+                self._stream = None
+
+        if stream_to_close is not None:
+            self._close_stream_obj(stream_to_close)
+            logger.info("Auto-barge-in disabled mid-utterance: monitor stream closed.")
+        else:
+            logger.info(f"Auto-barge-in set to {'ON' if new_val else 'OFF'}.")
+        return new_val
 
 
 stt_recorder = STTRecorder()

@@ -481,9 +481,15 @@ class ConnectionManager:
         await websocket.accept()
         self.active_connections.append(websocket)
         logger.info(f"WebSocket client connected. Active: {len(self.active_connections)}")
-        # Emit initial state to newly connected client
+        # Emit initial state and auto-barge-in setting to newly connected client
         await websocket.send_json(
             {"type": "STATE_CHANGE", "payload": {"state": self.current_state}}
+        )
+        await websocket.send_json(
+            {
+                "type": "BARGE_IN_STATUS",
+                "payload": {"enabled": stt_recorder.auto_barge_in_enabled},
+            }
         )
 
     def disconnect(self, websocket: WebSocket) -> None:
@@ -517,6 +523,11 @@ class ConnectionManager:
 
     async def broadcast_transcript(self, role: str, text: str) -> None:
         await self.broadcast({"type": "TRANSCRIPT", "payload": {"role": role, "text": text}})
+
+    async def broadcast_barge_in_status(self, enabled: bool) -> None:
+        await self.broadcast(
+            {"type": "BARGE_IN_STATUS", "payload": {"enabled": bool(enabled)}}
+        )
 
     async def broadcast_tool_execution(self, tool: str, status: str, detail: str) -> None:
         await self.broadcast(
@@ -964,6 +975,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 tts_worker.stop_speaking()
                 stt_recorder.stop_barge_in_monitor()
                 await manager.set_state("IDLE")
+
+            elif msg_type == "SET_BARGE_IN":
+                enabled = payload.get("enabled")
+                if isinstance(enabled, bool):
+                    new_state = stt_recorder.set_auto_barge_in(enabled)
+                    await manager.broadcast_barge_in_status(new_state)
+                else:
+                    logger.warning(f"Ignoring invalid SET_BARGE_IN payload: {payload}")
 
             elif msg_type == "TEXT_COMMAND":
                 if stt_recorder.is_recording:

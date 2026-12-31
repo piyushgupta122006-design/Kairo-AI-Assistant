@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { ToolExecutionItem, TranscriptItem } from '../types/assistant';
 import {
   AlertTriangle,
@@ -38,7 +38,24 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [transcripts]);
 
-  const recentTools = toolExecutions.slice(-3).reverse();
+  const groupedTools = useMemo(() => {
+    const map = new Map<string, { latest: ToolExecutionItem; count: number; errorCount: number }>();
+    for (let i = toolExecutions.length - 1; i >= 0; i -= 1) {
+      const exec = toolExecutions[i];
+      const existing = map.get(exec.tool);
+      if (existing) {
+        existing.count += 1;
+        if (exec.status === 'error') existing.errorCount += 1;
+      } else {
+        map.set(exec.tool, {
+          latest: exec,
+          count: 1,
+          errorCount: exec.status === 'error' ? 1 : 0,
+        });
+      }
+    }
+    return Array.from(map.values()).slice(0, 4);
+  }, [toolExecutions]);
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -59,7 +76,7 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
               className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/10 border border-neural-cyan/35 text-neural-cyan hover:bg-cyan-500/20 transition-colors shrink-0 tabular-nums"
               title="Open tool execution log"
             >
-              {toolExecutions.length} tools
+              {toolExecutions.length} {toolExecutions.length === 1 ? 'tool' : 'tools'}
             </button>
           )}
         </div>
@@ -91,16 +108,21 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
       </div>
 
       {/* Compact Recent Tool Badge Strip */}
-      {recentTools.length > 0 && (
+      {groupedTools.length > 0 && (
         <div className="px-3 py-1.5 border-b border-surface-border bg-[#060B14]/70 flex items-center gap-1.5 overflow-x-auto shrink-0">
-          {recentTools.map((exec) => {
-            const isSuccess = exec.status === 'success';
+          {groupedTools.map(({ latest, count, errorCount }) => {
+            const isSuccess = latest.status === 'success';
+            const earlierErrors = errorCount - (isSuccess ? 0 : 1);
+            const titleText =
+              count > 1
+                ? `${latest.tool}() ×${count}${earlierErrors > 0 ? ` (${earlierErrors} failed earlier)` : ''} — latest: ${latest.detail}`
+                : `${latest.tool}(): ${latest.detail}`;
             return (
               <button
-                key={exec.id}
+                key={latest.tool}
                 type="button"
                 onClick={onOpenActivity}
-                title={`${exec.tool}(): ${exec.detail}`}
+                title={titleText}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-mono text-[9px] whitespace-nowrap shrink-0 transition-colors ${
                   isSuccess
                     ? 'bg-emerald-500/10 border-accent-speaking/35 text-emerald-300 hover:bg-emerald-500/20'
@@ -112,7 +134,10 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({
                 ) : (
                   <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
                 )}
-                <span>{exec.tool}</span>
+                <span>{latest.tool}</span>
+                {count > 1 && (
+                  <span className="text-[9px] font-bold opacity-85 tabular-nums">×{count}</span>
+                )}
               </button>
             );
           })}

@@ -142,7 +142,14 @@ export const TranscriptDock: React.FC<TranscriptDockProps> = ({
   }
 
   return (
-    <aside className="w-[35%] min-w-[320px] max-w-[660px] shrink-0 min-h-0 flex flex-col border-l border-surface-border bg-[#070D19] overflow-hidden">
+    <>
+      {/* Narrow-viewport scrim (solid translucent fill, zero backdrop-blur) */}
+      <div
+        onClick={onToggleOpen}
+        aria-hidden="true"
+        className="lg:hidden absolute inset-0 bg-[#04080F]/75 z-20"
+      />
+      <aside className="absolute right-0 top-0 bottom-0 z-30 w-full max-w-[400px] sm:w-[380px] shadow-2xl lg:static lg:z-auto lg:w-[35%] lg:min-w-[320px] lg:max-w-[660px] lg:shadow-none shrink-0 min-h-0 flex flex-col border-l border-surface-border bg-[#070D19] overflow-hidden">
       {/* Active Due Reminder Banner(s) */}
       {reminderAlerts.length > 0 && (
         <div className="shrink-0 max-h-28 overflow-y-auto px-3 pt-2.5 pb-1 space-y-1.5 border-b border-accent-thinking/35 bg-amber-950/20">
@@ -339,5 +346,6 @@ export const TranscriptDock: React.FC<TranscriptDockProps> = ({
         </div>
       </div>
     </aside>
+    </>
   );
 };

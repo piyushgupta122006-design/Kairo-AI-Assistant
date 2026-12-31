@@ -23,9 +23,37 @@ const getWebSocketUrl = (): string => {
   return 'ws://127.0.0.1:8000/ws';
 };
 
+const BARGE_IN_STORAGE_KEY = 'kairo_auto_barge_in';
+
+const readStoredBargeInPref = (): { value: boolean; hasStored: boolean } => {
+  try {
+    const raw = window.localStorage.getItem(BARGE_IN_STORAGE_KEY);
+    if (raw === 'true') return { value: true, hasStored: true };
+    if (raw === 'false') return { value: false, hasStored: true };
+  } catch {
+    // Ignore storage access errors (e.g. restricted browsing modes)
+  }
+  return { value: true, hasStored: false };
+};
+
+const writeStoredBargeInPref = (enabled: boolean): void => {
+  try {
+    window.localStorage.setItem(BARGE_IN_STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage write errors
+  }
+};
+
 export const useAssistantSocket = (): AssistantSocketHook => {
+  const initialBargeInRef = useRef<{ value: boolean; hasStored: boolean } | null>(null);
+  if (initialBargeInRef.current === null) {
+    initialBargeInRef.current =
+      typeof window !== 'undefined' ? readStoredBargeInPref() : { value: true, hasStored: false };
+  }
+
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('CONNECTING');
   const [assistantState, setAssistantState] = useState<AssistantState>('IDLE');
+  const [autoBargeIn, setAutoBargeInState] = useState<boolean>(initialBargeInRef.current.value);
   const [transcripts, setTranscripts] = useState<TranscriptItem[]>([]);
   const [toolExecutions, setToolExecutions] = useState<ToolExecutionItem[]>([]);
   const [reminderAlerts, setReminderAlerts] = useState<ReminderAlertItem[]>([]);
@@ -34,6 +62,9 @@ export const useAssistantSocket = (): AssistantSocketHook => {
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryCountRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const autoBargeInRef = useRef<boolean>(initialBargeInRef.current.value);
+  const hasStoredBargeInPrefRef = useRef<boolean>(initialBargeInRef.current.hasStored);
+  const pendingBargeInSyncRef = useRef<boolean | null>(null);
 
   const sendMessage = useCallback((msg: ClientWSMessage) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -68,6 +99,15 @@ export const useAssistantSocket = (): AssistantSocketHook => {
     sendMessage({ type: 'DIRECT_TOOL', payload: { tool, args } });
   }, [sendMessage]);
 
+  const setAutoBargeIn = useCallback((enabled: boolean) => {
+    pendingBargeInSyncRef.current = null;
+    hasStoredBargeInPrefRef.current = true;
+    autoBargeInRef.current = enabled;
+    setAutoBargeInState(enabled);
+    writeStoredBargeInPref(enabled);
+    sendMessage({ type: 'SET_BARGE_IN', payload: { enabled } });
+  }, [sendMessage]);
+
   const dismissAlert = useCallback((id: number) => {
     setReminderAlerts((prev) => prev.filter((alert) => alert.id !== id));
   }, []);
@@ -97,6 +137,11 @@ export const useAssistantSocket = (): AssistantSocketHook => {
         setConnectionStatus('CONNECTED');
         retryCountRef.current = 0; // Reset exponential backoff counter on success
         console.log(`[Kairo WS] Connected to ${url}`);
+        if (hasStoredBargeInPrefRef.current) {
+          const desired = autoBargeInRef.current;
+          pendingBargeInSyncRef.current = desired;
+          ws.send(JSON.stringify({ type: 'SET_BARGE_IN', payload: { enabled: desired } }));
+        }
       };
 
       ws.onmessage = (event) => {
@@ -145,6 +190,21 @@ export const useAssistantSocket = (): AssistantSocketHook => {
                 },
               ]);
               break;
+
+            case 'BARGE_IN_STATUS': {
+              const serverEnabled = data.payload.enabled;
+              if (
+                pendingBargeInSyncRef.current !== null &&
+                serverEnabled !== pendingBargeInSyncRef.current
+              ) {
+                break;
+              }
+              pendingBargeInSyncRef.current = null;
+              autoBargeInRef.current = serverEnabled;
+              setAutoBargeInState(serverEnabled);
+              writeStoredBargeInPref(serverEnabled);
+              break;
+            }
 
             default:
               console.log('[Kairo WS] Unhandled server message:', data);
@@ -209,6 +269,7 @@ export const useAssistantSocket = (): AssistantSocketHook => {
   return {
     connectionStatus,
     assistantState,
+    autoBargeIn,
     transcripts,
     toolExecutions,
     reminderAlerts,
@@ -217,6 +278,7 @@ export const useAssistantSocket = (): AssistantSocketHook => {
     sendTextCommand,
     stopSpeaking,
     sendDirectTool,
+    setAutoBargeIn,
     dismissAlert,
     clearTranscripts,
   };
