@@ -57,6 +57,8 @@ Kairo-AI-Assistant/
 │       └── components/         # TopTelemetryBar, NavRail, NeuralHubStage, VoiceOrb,
 │                               # ToolsPanel, ActivityPanel, TranscriptDock, ChatFeed, FileDropzone
 └── docs/
+    ├── assets/
+    │   └── neural-hub.png      # Neural Hub UI hero screenshot
     ├── ARCHITECTURE.md         # Current technical architecture
     ├── TASKS.md                # Implementation roadmap
     ├── MEMORY.md               # Append-only decisions ledger
@@ -107,7 +109,7 @@ Do not commit `.env` (already gitignored). All variable names and defaults defin
 Clone the repository and install backend and frontend dependencies:
 
 ```powershell
-git clone https://github.com/<your-username>/Kairo-AI-Assistant.git
+git clone https://github.com/piyushgupta122006-design/Kairo-AI-Assistant.git
 cd Kairo-AI-Assistant
 copy .env.example .env
 pip install -r server/requirements.txt
