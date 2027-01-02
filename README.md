@@ -4,10 +4,7 @@ Hybrid Windows voice and text AI desktop assistant pairing **local OS automation
 
 Release: **`v1.0.0`**
 
-<!-- UI Screenshot Placeholder:
 ![Kairo Neural Hub UI](docs/assets/neural-hub.png)
-Replace this comment with a captured screenshot once committed to docs/assets/neural-hub.png.
--->
 
 ## Architecture Note: Hybrid Local + Cloud
 
